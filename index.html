@@ -1,0 +1,380 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>スイスドロー - 対戦管理ツール</title>
+    <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+    <div class="container">
+        <!-- サイドメニュー -->
+        <aside class="sidebar">
+            <div class="logo">
+                <span class="logo-icon">⚔️</span>
+                <span class="logo-text">スイスドロー</span>
+            </div>
+            <nav class="nav-menu">
+                <ul>
+                    <li><a href="#" data-page="registration" class="nav-link active">
+                        <span class="nav-icon">👥</span>
+                        <span>参加者登録</span>
+                    </a></li>
+                    <li><a href="#" data-page="matchups" class="nav-link">
+                        <span class="nav-icon">🎲</span>
+                        <span>対戦組み合わせ</span>
+                    </a></li>
+                    <li><a href="#" data-page="edit-matchups" class="nav-link">
+                        <span class="nav-icon">✏️</span>
+                        <span>組み合わせ編集</span>
+                    </a></li>
+                    <li><a href="#" data-page="standings" class="nav-link">
+                        <span class="nav-icon">🏆</span>
+                        <span>順位表</span>
+                    </a></li>
+                </ul>
+            </nav>
+        </aside>
+
+        <!-- メインコンテンツ -->
+        <main class="main-content">
+            <!-- ページ1: 参加者登録 -->
+            <section id="registration" class="page active">
+                <div class="page-header">
+                    <h1>イベント参加者登録</h1>
+                    <p class="page-subtitle">参加者をまとめて登録してください</p>
+                </div>
+
+                <div class="registration-container">
+                    <div class="input-section">
+                        <label for="participant-input">参加者を入力（1行1人、改行で複数登録）</label>
+                        <textarea 
+                            id="participant-input" 
+                            class="participant-textarea" 
+                            placeholder="例：&#10;田中太郎&#10;鈴木花子&#10;佐藤次郎"
+                        ></textarea>
+                    </div>
+
+                    <button class="btn btn-primary" id="register-btn">参加者を登録</button>
+
+                    <div class="participant-list-section">
+                        <h2>登録済み参加者 (<span id="participant-count">0</span>人)</h2>
+                        <div id="participant-list" class="participant-list">
+                            <p class="empty-message">参加者を登録してください</p>
+                        </div>
+                    </div>
+
+                    <div class="action-buttons">
+                        <button class="btn btn-success" id="start-btn" disabled>スイスドロー開始</button>
+                        <button class="btn btn-secondary" id="reset-btn">リセット</button>
+                    </div>
+
+                    <div class="import-export-section">
+                        <h2>データ管理</h2>
+                        <div class="import-export-buttons">
+                            <button class="btn btn-info" id="import-btn">インポート</button>
+                            <input type="file" id="import-file" accept=".json,.csv" style="display: none;">
+                            <button class="btn btn-info" id="export-btn">エクスポート</button>
+                        </div>
+                    </div>
+
+                    <div class="late-entry-section">
+                        <h2>途中参加者登録</h2>
+                        <p class="section-subtitle">スイスドロー開始後に参加する選手を登録</p>
+                        
+                        <div class="late-entry-input">
+                            <input 
+                                type="text" 
+                                id="late-entry-name" 
+                                class="late-entry-field" 
+                                placeholder="参加者名を入力"
+                            >
+                            <input 
+                                type="number" 
+                                id="late-entry-round" 
+                                class="late-entry-field round-field" 
+                                placeholder="開始ラウンド" 
+                                min="1" 
+                                value="1"
+                            >
+                            <button class="btn btn-primary" id="add-late-entry-btn">追加</button>
+                        </div>
+
+                        <div id="late-entry-list" class="late-entry-list">
+                            <p class="empty-message">途中参加者がいません</p>
+                        </div>
+                    </div>
+                </div>
+            </section>
+
+            <!-- ページ2: 対戦組み合わせ -->
+            <section id="matchups" class="page">
+                <div class="page-header">
+                    <h1>対戦組み合わせ</h1>
+                    <p class="page-subtitle">ラウンド毎の対戦組み合わせを管理</p>
+                </div>
+
+                <div class="match-controls">
+                    <button class="btn btn-primary" id="generate-matchups-btn">自動組み合わせ生成</button>
+                    <button class="btn btn-secondary" id="edit-matchups-btn">組み合わせ編集</button>
+                </div>
+
+                <div class="tabs-container">
+                    <div class="tabs-header">
+                        <div id="round-tabs" class="tabs-list">
+                            <!-- ラウンドタブはJSで動的生成 -->
+                            <button class="tab-button active" data-round="1">ラウンド 1</button>
+                            <button class="tab-button" data-round="2">ラウンド 2</button>
+                            <button class="tab-button" data-round="3">ラウンド 3</button>
+                            <button class="tab-button" data-round="4">ラウンド 4</button>
+                            <button class="tab-button" data-round="5">ラウンド 5</button>
+                        </div>
+                    </div>
+
+                    <div id="round-content" class="tabs-content">
+                        <!-- ラウンド1 -->
+                        <div class="tab-pane active" data-round="1">
+                            <div class="round-info">
+                                <h3>ラウンド 1</h3>
+                                <p class="round-status">ステータス: <span class="status-badge pending">予定</span></p>
+                            </div>
+
+                            <div class="match-table-wrapper">
+                                <table class="match-table">
+                                    <thead>
+                                        <tr>
+                                            <th>試合</th>
+                                            <th>プレイヤー1</th>
+                                            <th>棄権</th>
+                                            <th>スコア</th>
+                                            <th>プレイヤー2</th>
+                                            <th>棄権</th>
+                                            <th>結果入力</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody>
+                                        <tr>
+                                            <td>1</td>
+                                            <td class="player-cell">
+                                                <select class="player-select">
+                                                    <option>選択...</option>
+                                                    <option>田中太郎</option>
+                                                    <option>鈴木花子</option>
+                                                    <option>佐藤次郎</option>
+                                                </select>
+                                            </td>
+                                            <td class="forfeit-cell">
+                                                <label class="forfeit-label">
+                                                    <input type="checkbox" class="forfeit-checkbox">
+                                                    <span>棄権</span>
+                                                </label>
+                                            </td>
+                                            <td class="score-cell">
+                                                <input type="text" class="score-input" placeholder="0-0">
+                                            </td>
+                                            <td class="player-cell">
+                                                <select class="player-select">
+                                                    <option>選択...</option>
+                                                    <option>田中太郎</option>
+                                                    <option>鈴木花子</option>
+                                                    <option>佐藤次郎</option>
+                                                </select>
+                                            </td>
+                                            <td class="forfeit-cell">
+                                                <label class="forfeit-label">
+                                                    <input type="checkbox" class="forfeit-checkbox">
+                                                    <span>棄権</span>
+                                                </label>
+                                            </td>
+                                            <td class="result-cell">
+                                                <select class="result-select">
+                                                    <option value="">未定</option>
+                                                    <option value="win1">プレイヤー1勝利</option>
+                                                    <option value="win2">プレイヤー2勝利</option>
+                                                    <option value="draw">引き分け</option>
+                                                </select>
+                                            </td>
+                                        </tr>
+                                        <tr>
+                                            <td>2</td>
+                                            <td class="player-cell">
+                                                <select class="player-select">
+                                                    <option>選択...</option>
+                                                    <option>田中太郎</option>
+                                                    <option>鈴木花子</option>
+                                                    <option>佐藤次郎</option>
+                                                </select>
+                                            </td>
+                                            <td class="forfeit-cell">
+                                                <label class="forfeit-label">
+                                                    <input type="checkbox" class="forfeit-checkbox">
+                                                    <span>棄権</span>
+                                                </label>
+                                            </td>
+                                            <td class="score-cell">
+                                                <input type="text" class="score-input" placeholder="0-0">
+                                            </td>
+                                            <td class="player-cell">
+                                                <select class="player-select">
+                                                    <option>選択...</option>
+                                                    <option>田中太郎</option>
+                                                    <option>鈴木花子</option>
+                                                    <option>佐藤次郎</option>
+                                                </select>
+                                            </td>
+                                            <td class="forfeit-cell">
+                                                <label class="forfeit-label">
+                                                    <input type="checkbox" class="forfeit-checkbox">
+                                                    <span>棄権</span>
+                                                </label>
+                                            </td>
+                                            <td class="result-cell">
+                                                <select class="result-select">
+                                                    <option value="">未定</option>
+                                                    <option value="win1">プレイヤー1勝利</option>
+                                                    <option value="win2">プレイヤー2勝利</option>
+                                                    <option value="draw">引き分け</option>
+                                                </select>
+                                            </td>
+                                        </tr>
+                                    </tbody>
+                                </table>
+                            </div>
+
+                            <div class="round-actions">
+                                <button class="btn btn-secondary">ラウンドを編集</button>
+                                <button class="btn btn-success">このラウンドを完了</button>
+                            </div>
+                        </div>
+
+                        <!-- ラウンド2 -->
+                        <div class="tab-pane" data-round="2">
+                            <div class="round-info">
+                                <h3>ラウンド 2</h3>
+                                <p class="round-status">ステータス: <span class="status-badge locked">未開放</span></p>
+                            </div>
+                            <p class="empty-message">ラウンド1が完了すると開放されます</p>
+                        </div>
+
+                        <!-- ラウンド3 -->
+                        <div class="tab-pane" data-round="3">
+                            <div class="round-info">
+                                <h3>ラウンド 3</h3>
+                                <p class="round-status">ステータス: <span class="status-badge locked">未開放</span></p>
+                            </div>
+                            <p class="empty-message">ラウンド2が完了すると開放されます</p>
+                        </div>
+
+                        <!-- ラウンド4 -->
+                        <div class="tab-pane" data-round="4">
+                            <div class="round-info">
+                                <h3>ラウンド 4</h3>
+                                <p class="round-status">ステータス: <span class="status-badge locked">未開放</span></p>
+                            </div>
+                            <p class="empty-message">ラウンド3が完了すると開放されます</p>
+                        </div>
+
+                        <!-- ラウンド5 -->
+                        <div class="tab-pane" data-round="5">
+                            <div class="round-info">
+                                <h3>ラウンド 5</h3>
+                                <p class="round-status">ステータス: <span class="status-badge locked">未開放</span></p>
+                            </div>
+                            <p class="empty-message">ラウンド4が完了すると開放されます</p>
+                        </div>
+                    </div>
+                </div>
+            </section>
+
+            <!-- ページ3: 組み合わせ編集 -->
+            <section id="edit-matchups" class="page">
+                <div class="page-header">
+                    <h1>対戦組み合わせ編集</h1>
+                    <p class="page-subtitle">各ラウンドの対戦組み合わせを手動で編集</p>
+                </div>
+
+                <div class="edit-controls">
+                    <select id="edit-round-select" class="round-select">
+                        <option value="1">ラウンド 1</option>
+                        <option value="2">ラウンド 2</option>
+                        <option value="3">ラウンド 3</option>
+                        <option value="4">ラウンド 4</option>
+                        <option value="5">ラウンド 5</option>
+                    </select>
+                    <button class="btn btn-success" id="save-edits-btn">変更を保存</button>
+                    <button class="btn btn-secondary" id="cancel-edits-btn">キャンセル</button>
+                </div>
+
+                <div id="edit-match-table" class="edit-match-table">
+                    <!-- 編集用のテーブルはJSで動的生成 -->
+                    <p class="empty-message">編集するラウンドを選択してください</p>
+                </div>
+            </section>
+
+            <!-- ページ4: 順位表 -->
+            <section id="standings" class="page">
+                <div class="page-header">
+                    <h1>順位表</h1>
+                    <p class="page-subtitle">最終ラウンド終了後の順位</p>
+                </div>
+
+                <div class="standings-container">
+                    <table class="standings-table">
+                        <thead>
+                            <tr>
+                                <th class="rank-col">順位</th>
+                                <th class="name-col">選手名</th>
+                                <th class="point-col">ポイント</th>
+                                <th class="match-col">試合数</th>
+                                <th class="omw-col">OMW%</th>
+                                <th class="gw-col">GW%</th>
+                                <th class="ogw-col">OGW%</th>
+                            </tr>
+                        </thead>
+                        <tbody id="standings-body">
+                            <tr>
+                                <td>1</td>
+                                <td>Keiji Shirai</td>
+                                <td>3</td>
+                                <td>1/1/0</td>
+                                <td>50.0%</td>
+                                <td>50.0%</td>
+                                <td>40.0%</td>
+                            </tr>
+                            <tr>
+                                <td>2</td>
+                                <td>智音 山崎</td>
+                                <td>3</td>
+                                <td>1/1/0</td>
+                                <td>41.7%</td>
+                                <td>40.0%</td>
+                                <td>41.7%</td>
+                            </tr>
+                            <tr>
+                                <td>3</td>
+                                <td>Sei Matsuyama</td>
+                                <td>3</td>
+                                <td>1/1/0</td>
+                                <td>33.3%</td>
+                                <td>40.0%</td>
+                                <td>33.3%</td>
+                            </tr>
+                            <tr>
+                                <td>4</td>
+                                <td>つに</td>
+                                <td>0</td>
+                                <td>0/2/0</td>
+                                <td>50.0%</td>
+                                <td>33.3%</td>
+                                <td>40.0%</td>
+                            </tr>
+                        </tbody>
+                    </table>
+                </div>
+            </section>
+        </main>
+    </div>
+
+    <script src="js/script.js"></script>
+</body>
+</html>
