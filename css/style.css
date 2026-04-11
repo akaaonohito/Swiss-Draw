@@ -366,6 +366,11 @@ body {
     flex: 0 0 auto;
 }
 
+.late-entry-field.points-field {
+    min-width: 140px;
+    flex: 0 0 auto;
+}
+
 .late-entry-list {
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
@@ -561,6 +566,16 @@ body {
     color: #fbbf24;
 }
 
+.standings-adjustment {
+    display: inline-block;
+    margin-left: 8px;
+    padding: 2px 8px;
+    border-radius: 999px;
+    font-size: 12px;
+    background-color: rgba(16, 185, 129, 0.18);
+    color: #6ee7b7;
+}
+
 .player-cell {
     width: 200px;
 }
@@ -645,6 +660,25 @@ body {
     display: flex;
     gap: 12px;
     flex-wrap: wrap;
+}
+
+.edit-draft-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 16px;
+    margin-bottom: 16px;
+    flex-wrap: wrap;
+}
+
+.edit-draft-summary {
+    color: var(--text-secondary);
+    font-size: 14px;
+}
+
+.summary-ok {
+    color: #6ee7b7;
+    font-weight: 600;
 }
 
 .tab-button.locked-tab {
@@ -780,6 +814,10 @@ body {
     .participant-list {
         grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
         gap: 10px;
+    }
+
+    .edit-draft-header {
+        align-items: flex-start;
     }
 
     .match-table,

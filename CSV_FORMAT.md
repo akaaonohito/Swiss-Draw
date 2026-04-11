@@ -11,21 +11,22 @@
 ヘッダー:
 
 ```csv
-player_id,player_name,start_round,drop_round
+player_id,player_name,start_round,drop_round,initial_match_points
 ```
 
 - `player_id`: 参加者ID (例: `P001`)
 - `player_name`: 参加者名
 - `start_round`: 参加開始ラウンド (通常参加は `1`)
 - `drop_round`: 途中ドロップしたラウンド (未ドロップは空欄)
+- `initial_match_points`: 途中参加時などに最初から持たせる勝ち点
 
 例:
 
 ```csv
-player_id,player_name,start_round,drop_round
-P001,田中太郎,1,
-P002,鈴木花子,1,
-P003,佐藤次郎,2,
+player_id,player_name,start_round,drop_round,initial_match_points
+P001,田中太郎,1,,0
+P002,鈴木花子,1,,0
+P003,佐藤次郎,2,,3
 ```
 
 ## 2. matches.csv
@@ -67,6 +68,7 @@ player_id,player_name,wins,draws,losses,match_points,omw_percent
 - `draws`: 引き分け数
 - `losses`: 負け数
 - `match_points`: 勝ち3点 / 分け1点 / 負け0点
+  - `participants.csv` の `initial_match_points` を含んだ合計値
 - `omw_percent`: OMW% (小数点2桁のパーセント値)
 
 例:

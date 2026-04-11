@@ -4,7 +4,7 @@ const MAX_PARTICIPANTS = 32;
 const MAX_ROUNDS = 5;
 
 let participants = []; // legacy UI list (names)
-let participantRecords = []; // { player_id, player_name, start_round, drop_round }
+let participantRecords = []; // { player_id, player_name, start_round, drop_round, initial_match_points }
 let lateEntries = [];
 let matchRecords = []; // { round, table_no, player1_id, player2_id, result, player1_forfeit, player2_forfeit, is_bye }
 
@@ -19,6 +19,7 @@ const participantCount = document.getElementById('participant-count');
 const addLateEntryBtn = document.getElementById('add-late-entry-btn');
 const lateEntryNameInput = document.getElementById('late-entry-name');
 const lateEntryRoundInput = document.getElementById('late-entry-round');
+const lateEntryPointsInput = document.getElementById('late-entry-points');
 const lateEntryList = document.getElementById('late-entry-list');
 
 const importBtn = document.getElementById('import-btn');
@@ -180,10 +181,18 @@ function applyAppState(state = {}) {
     }
 
     if (participantRecords.length > 0) {
+        participantRecords = participantRecords.map(record => ({
+            ...record,
+            initial_match_points: Number(record.initial_match_points || 0)
+        }));
         participants = participantRecords.map(p => p.player_name);
         lateEntries = participantRecords
             .filter(p => Number(p.start_round) > 1)
-            .map(p => ({ name: p.player_name, round: Number(p.start_round) }));
+            .map(p => ({
+                name: p.player_name,
+                round: Number(p.start_round),
+                initial_match_points: Number(p.initial_match_points || 0)
+            }));
     }
 }
 
@@ -209,6 +218,7 @@ function resetAppState() {
     participantInput.value = '';
     lateEntryNameInput.value = '';
     lateEntryRoundInput.value = '1';
+    lateEntryPointsInput.value = '0';
     refreshUiFromState();
 }
 
@@ -267,7 +277,11 @@ function syncParticipantsFromRecords() {
 
     lateEntries = participantRecords
         .filter(p => Number(p.start_round) > 1)
-        .map(p => ({ name: p.player_name, round: Number(p.start_round) }));
+        .map(p => ({
+            name: p.player_name,
+            round: Number(p.start_round),
+            initial_match_points: Number(p.initial_match_points || 0)
+        }));
 
     updateParticipantList();
     updateLateEntryList();
@@ -277,9 +291,11 @@ function syncParticipantsFromRecords() {
     startBtn.disabled = participants.length < 3;
 }
 
-function ensureParticipantRecord(name, startRound = 1) {
+function ensureParticipantRecord(name, startRound = 1, initialMatchPoints = 0) {
     const existing = participantRecords.find(p => p.player_name === name);
     if (existing) {
+        existing.start_round = Number(existing.start_round || 1);
+        existing.initial_match_points = Number(existing.initial_match_points || 0);
         return existing;
     }
 
@@ -287,7 +303,8 @@ function ensureParticipantRecord(name, startRound = 1) {
         player_id: nextPlayerId(),
         player_name: name,
         start_round: startRound,
-        drop_round: ''
+        drop_round: '',
+        initial_match_points: Number(initialMatchPoints || 0)
     };
     participantRecords.push(record);
     return record;
@@ -304,7 +321,8 @@ function calculateStandings(records, matches) {
             wins: 0,
             draws: 0,
             losses: 0,
-            match_points: 0,
+            match_points: Number(p.initial_match_points || 0),
+            initial_match_points: Number(p.initial_match_points || 0),
             opponents: []
         });
     });
@@ -379,6 +397,7 @@ function calculateStandings(records, matches) {
             draws: s.draws,
             losses: s.losses,
             match_points: s.match_points,
+            initial_match_points: s.initial_match_points,
             omw_percent: (omw * 100).toFixed(2)
         });
     });
@@ -411,10 +430,11 @@ function updateStandingsTable() {
 
     standingsBody.innerHTML = standings.map((row, index) => {
         const matchSummary = `${row.wins}/${row.draws}/${row.losses}`;
+        const adjustmentLabel = row.initial_match_points > 0 ? ` <span class="standings-adjustment">初期+${row.initial_match_points}pt</span>` : '';
         return `
             <tr>
                 <td>${index + 1}</td>
-                <td>${row.player_name}</td>
+                <td>${row.player_name}${adjustmentLabel}</td>
                 <td>${row.match_points}</td>
                 <td>${matchSummary}</td>
                 <td>${row.omw_percent}%</td>
@@ -515,7 +535,7 @@ function getActivePlayersForRound(round) {
 }
 
 function getMatchPointsBeforeRound(round) {
-    const points = new Map(participantRecords.map(p => [p.player_id, 0]));
+    const points = new Map(participantRecords.map(p => [p.player_id, Number(p.initial_match_points || 0)]));
 
     matchRecords.forEach(match => {
         if (Number(match.round) >= round) {
@@ -712,7 +732,7 @@ function isRoundComplete(round) {
     if (matches.length === 0) {
         return false;
     }
-    return matches.every(match => match.is_bye || ['win1', 'win2', 'draw', 'double_loss'].includes(match.result));
+    return matches.every(match => ['win1', 'win2', 'draw', 'double_loss'].includes(match.result));
 }
 
 function getRoundStatus(round) {
@@ -790,17 +810,11 @@ function renderRoundPane(round) {
                     <td>${match.table_no}</td>
                     <td class="player-cell">${p1Label}</td>
                     <td class="forfeit-cell">-</td>
-                    <td class="score-cell">${match.is_bye ? '不戦勝' : '-'}</td>
+                    <td class="score-cell">${match.is_bye ? getByeResultLabel(match.result) : '-'}</td>
                     <td class="player-cell">${p2Label}</td>
                     <td class="forfeit-cell">-</td>
                     <td class="result-cell">
-                        <select class="result-select" data-round="${round}" data-table-no="${match.table_no}" ${match.is_bye || completedRounds.has(round) ? 'disabled' : ''}>
-                            <option value="">未入力</option>
-                            <option value="win1" ${match.result === 'win1' ? 'selected' : ''}>プレイヤー1勝利</option>
-                            <option value="win2" ${match.result === 'win2' ? 'selected' : ''}>プレイヤー2勝利</option>
-                            <option value="draw" ${match.result === 'draw' ? 'selected' : ''}>引き分け</option>
-                            <option value="double_loss" ${match.result === 'double_loss' ? 'selected' : ''}>両者負け</option>
-                        </select>
+                        ${buildResultSelectHtml(round, match)}
                         ${warningLabel}
                     </td>
                 </tr>
@@ -876,6 +890,40 @@ function renderAllRoundPanes() {
 
 function renderRound1Table() {
     renderAllRoundPanes();
+}
+
+function buildResultSelectHtml(round, match) {
+    const disabledAttr = completedRounds.has(round) ? 'disabled' : '';
+
+    if (match.is_bye) {
+        return `
+            <select class="result-select" data-round="${round}" data-table-no="${match.table_no}" ${disabledAttr}>
+                <option value="win1" ${match.result === 'win1' ? 'selected' : ''}>不戦勝</option>
+                <option value="draw" ${match.result === 'draw' ? 'selected' : ''}>不戦分</option>
+                <option value="double_loss" ${match.result === 'double_loss' ? 'selected' : ''}>不戦敗</option>
+            </select>
+        `;
+    }
+
+    return `
+        <select class="result-select" data-round="${round}" data-table-no="${match.table_no}" ${disabledAttr}>
+            <option value="">未入力</option>
+            <option value="win1" ${match.result === 'win1' ? 'selected' : ''}>プレイヤー1勝利</option>
+            <option value="win2" ${match.result === 'win2' ? 'selected' : ''}>プレイヤー2勝利</option>
+            <option value="draw" ${match.result === 'draw' ? 'selected' : ''}>引き分け</option>
+            <option value="double_loss" ${match.result === 'double_loss' ? 'selected' : ''}>両者負け</option>
+        </select>
+    `;
+}
+
+function getByeResultLabel(result) {
+    if (result === 'draw') {
+        return '不戦分';
+    }
+    if (result === 'double_loss') {
+        return '不戦敗';
+    }
+    return '不戦勝';
 }
 
 function generateRoundMatchups(round) {
@@ -1027,6 +1075,7 @@ function updateParticipantList() {
 addLateEntryBtn.addEventListener('click', () => {
     const name = lateEntryNameInput.value.trim();
     const round = parseInt(lateEntryRoundInput.value, 10);
+    const initialPoints = Number(lateEntryPointsInput.value || 0);
 
     if (!name) {
         alert('参加者名を入力してください');
@@ -1035,6 +1084,10 @@ addLateEntryBtn.addEventListener('click', () => {
 
     if (!round || round < 1) {
         alert('有効なラウンド番号を入力してください');
+        return;
+    }
+    if (!Number.isFinite(initialPoints) || initialPoints < 0) {
+        alert('初期付与点は0以上の数値で入力してください');
         return;
     }
 
@@ -1049,8 +1102,8 @@ addLateEntryBtn.addEventListener('click', () => {
     }
 
     participants.push(name);
-    lateEntries.push({ name, round });
-    ensureParticipantRecord(name, round);
+    lateEntries.push({ name, round, initial_match_points: initialPoints });
+    ensureParticipantRecord(name, round, initialPoints);
 
     updateParticipantList();
     updateLateEntryList();
@@ -1059,6 +1112,7 @@ addLateEntryBtn.addEventListener('click', () => {
 
     lateEntryNameInput.value = '';
     lateEntryRoundInput.value = '1';
+    lateEntryPointsInput.value = '0';
     lateEntryNameInput.focus();
     saveAppState();
 
@@ -1078,7 +1132,7 @@ function updateLateEntryList() {
             <div class="late-entry-item">
                 <div class="late-entry-item-info">
                     <span class="late-entry-name">${entry.name}</span>
-                    <span class="late-entry-round">ラウンド${entry.round}から参加</span>
+                    <span class="late-entry-round">ラウンド${entry.round}から参加 / 初期${Number(entry.initial_match_points || 0)}pt</span>
                 </div>
                 <button class="remove-btn" data-index="${index}" title="削除">×</button>
             </div>
@@ -1120,56 +1174,174 @@ function playerOptionsForRound(round, selectedId = '') {
     return ['<option value="">選択...</option>', ...options].join('');
 }
 
-function renderEditMatchTable(round) {
-    if (!editMatchTable) {
+function getEditDraftRows(round) {
+    const rows = Array.from(editMatchTable.querySelectorAll('tbody tr'));
+    return rows.map((row, index) => ({
+        table_no: index + 1,
+        player1_id: row.querySelector('.edit-p1')?.value || '',
+        player2_id: row.querySelector('.edit-p2')?.value || '',
+        bye_result: row.querySelector('.edit-bye-result')?.value || 'win1'
+    }));
+}
+
+function refreshEditDraftSummary(round) {
+    const summary = editMatchTable.querySelector('.edit-draft-summary');
+    if (!summary) {
         return;
     }
 
-    const matches = getRoundMatches(round);
-    if (matches.length === 0) {
-        editMatchTable.innerHTML = '<p class="empty-message">このラウンドはまだ組み合わせがありません</p>';
+    const draftRows = getEditDraftRows(round);
+    const usedPlayers = new Set();
+    draftRows.forEach(row => {
+        if (row.player1_id) {
+            usedPlayers.add(row.player1_id);
+        }
+        if (row.player2_id) {
+            usedPlayers.add(row.player2_id);
+        }
+    });
+
+    const unusedPlayers = getActivePlayersForRound(round)
+        .filter(player => !usedPlayers.has(player.player_id))
+        .map(player => player.player_name);
+
+    if (unusedPlayers.length === 0) {
+        summary.innerHTML = '<span class="summary-ok">全参加者が割り当て済みです</span>';
         return;
     }
 
-    const rows = matches.map(match => `
-        <tr data-table-no="${match.table_no}">
-            <td>${match.table_no}</td>
+    summary.innerHTML = `未割り当て: ${unusedPlayers.join(' / ')}`;
+}
+
+function bindEditTableEvents(round) {
+    editMatchTable.querySelectorAll('.edit-p1, .edit-p2').forEach(select => {
+        select.addEventListener('change', () => {
+            const row = select.closest('tr');
+            const byeResultSelect = row?.querySelector('.edit-bye-result');
+            if (byeResultSelect) {
+                const isBye = !(row?.querySelector('.edit-p2')?.value);
+                byeResultSelect.disabled = !isBye;
+            }
+            refreshEditDraftSummary(round);
+        });
+    });
+
+    editMatchTable.querySelectorAll('.remove-match-row-btn').forEach(btn => {
+        btn.addEventListener('click', () => {
+            const row = btn.closest('tr');
+            row?.remove();
+            renumberEditRows();
+            refreshEditDraftSummary(round);
+        });
+    });
+}
+
+function renumberEditRows() {
+    Array.from(editMatchTable.querySelectorAll('tbody tr')).forEach((row, index) => {
+        row.setAttribute('data-table-no', String(index + 1));
+        const label = row.querySelector('.table-no-label');
+        if (label) {
+            label.textContent = String(index + 1);
+        }
+    });
+}
+
+function createEditRowHtml(round, match = {}) {
+    const activePlayers = getActivePlayersForRound(round);
+    const byeResult = match.result && ['win1', 'draw', 'double_loss'].includes(match.result)
+        ? match.result
+        : 'win1';
+
+    return `
+        <tr data-table-no="${match.table_no || ''}">
+            <td class="table-no-label">${match.table_no || ''}</td>
             <td>
-                <select class="player-select edit-p1" data-table-no="${match.table_no}">
-                    ${playerOptionsForRound(round, match.player1_id)}
+                <select class="player-select edit-p1">
+                    ${playerOptionsForRound(round, match.player1_id || '')}
                 </select>
             </td>
             <td>
-                <select class="player-select edit-p2" data-table-no="${match.table_no}">
+                <select class="player-select edit-p2">
                     <option value="">BYE</option>
-                    ${getActivePlayersForRound(round).map(player => {
+                    ${activePlayers.map(player => {
                         const selected = match.player2_id === player.player_id ? 'selected' : '';
                         return `<option value="${player.player_id}" ${selected}>${player.player_name}</option>`;
                     }).join('')}
                 </select>
             </td>
+            <td>
+                <select class="player-select edit-bye-result" ${(match.player2_id ? 'disabled' : '')}>
+                    <option value="win1" ${byeResult === 'win1' ? 'selected' : ''}>不戦勝</option>
+                    <option value="draw" ${byeResult === 'draw' ? 'selected' : ''}>不戦分</option>
+                    <option value="double_loss" ${byeResult === 'double_loss' ? 'selected' : ''}>不戦敗</option>
+                </select>
+            </td>
             <td>${match.pairing_warning === 'rematch' ? '再戦警告' : (match.pairing_warning === 'repeat_bye' ? 'BYE重複警告' : '-')}</td>
+            <td><button type="button" class="btn btn-secondary remove-match-row-btn">行削除</button></td>
         </tr>
-    `).join('');
+    `;
+}
+
+function appendEditRow(round, match = {}) {
+    const tbody = editMatchTable.querySelector('tbody');
+    if (!tbody) {
+        return;
+    }
+    tbody.insertAdjacentHTML('beforeend', createEditRowHtml(round, match));
+    renumberEditRows();
+    bindEditTableEvents(round);
+    refreshEditDraftSummary(round);
+}
+
+function renderEditMatchTable(round) {
+    if (!editMatchTable) {
+        return;
+    }
+
+    if (!isRoundUnlocked(round)) {
+        editMatchTable.innerHTML = '<p class="empty-message">このラウンドはまだ開放されていません</p>';
+        return;
+    }
+
+    const matches = getRoundMatches(round);
+    const rows = matches.map(match => createEditRowHtml(round, match)).join('');
 
     editMatchTable.innerHTML = `
+        <div class="edit-draft-header">
+            <button type="button" class="btn btn-primary" id="add-edit-row-btn">行を追加</button>
+            <p class="edit-draft-summary"></p>
+        </div>
         <table class="match-table">
             <thead>
                 <tr>
                     <th>試合</th>
                     <th>プレイヤー1</th>
                     <th>プレイヤー2 / BYE</th>
+                    <th>BYE結果</th>
                     <th>警告</th>
+                    <th>操作</th>
                 </tr>
             </thead>
             <tbody>${rows}</tbody>
         </table>
     `;
+
+    const addRowBtn = document.getElementById('add-edit-row-btn');
+    if (addRowBtn) {
+        addRowBtn.addEventListener('click', () => appendEditRow(round));
+    }
+
+    bindEditTableEvents(round);
+    renumberEditRows();
+    refreshEditDraftSummary(round);
 }
 
 function saveEditRound(round) {
     const rows = Array.from(editMatchTable.querySelectorAll('tbody tr'));
+    const activePlayers = getActivePlayersForRound(round);
+
     if (rows.length === 0) {
+        alert('保存する組み合わせ行がありません');
         return;
     }
 
@@ -1177,10 +1349,12 @@ function saveEditRound(round) {
     const baseRoundMatches = getRoundMatches(round);
     const updated = [];
 
-    for (const row of rows) {
-        const tableNo = Number(row.getAttribute('data-table-no'));
+    for (let index = 0; index < rows.length; index += 1) {
+        const row = rows[index];
+        const tableNo = index + 1;
         const p1 = row.querySelector('.edit-p1')?.value || '';
         const p2 = row.querySelector('.edit-p2')?.value || '';
+        const byeResult = row.querySelector('.edit-bye-result')?.value || 'win1';
 
         if (!p1) {
             alert('プレイヤー1は必須です');
@@ -1207,17 +1381,28 @@ function saveEditRound(round) {
         const old = baseRoundMatches.find(m => Number(m.table_no) === tableNo);
         const samePair = old && old.player1_id === p1 && old.player2_id === p2;
         const isBye = !p2;
+        const result = isBye
+            ? byeResult
+            : (samePair ? old.result : '');
 
         updated.push({
             round,
             table_no: tableNo,
             player1_id: p1,
             player2_id: p2,
-            result: samePair ? old.result : (isBye ? 'win1' : ''),
+            result,
             player1_forfeit: false,
             player2_forfeit: false,
             is_bye: isBye
         });
+    }
+
+    if (usedPlayers.size !== activePlayers.length) {
+        const unassigned = activePlayers
+            .filter(player => !usedPlayers.has(player.player_id))
+            .map(player => player.player_name);
+        alert(`未割り当ての参加者がいます: ${unassigned.join(' / ')}`);
+        return;
     }
 
     const annotated = annotateRoundWarnings(round, updated, matchRecords.filter(m => Number(m.round) !== round));
@@ -1290,7 +1475,8 @@ function importParticipantsCsv(rows) {
             player_id: id,
             player_name: name,
             start_round: Number(row.start_round || 1),
-            drop_round: row.drop_round ? Number(row.drop_round) : ''
+            drop_round: row.drop_round ? Number(row.drop_round) : '',
+            initial_match_points: Number(row.initial_match_points || 0)
         });
     });
 
@@ -1372,12 +1558,16 @@ function importJsonData(text) {
             player_id: `P${String(index + 1).padStart(3, '0')}`,
             player_name: name,
             start_round: 1,
-            drop_round: ''
+            drop_round: '',
+            initial_match_points: 0
         }));
     }
 
     if (Array.isArray(parsed.participantRecords)) {
-        participantRecords = parsed.participantRecords;
+        participantRecords = parsed.participantRecords.map(record => ({
+            ...record,
+            initial_match_points: Number(record.initial_match_points || 0)
+        }));
     }
 
     if (Array.isArray(parsed.matches)) {
@@ -1399,7 +1589,7 @@ function importJsonData(text) {
 }
 
 exportBtn.addEventListener('click', () => {
-    const participantsHeaders = ['player_id', 'player_name', 'start_round', 'drop_round'];
+    const participantsHeaders = ['player_id', 'player_name', 'start_round', 'drop_round', 'initial_match_points'];
     const matchesHeaders = ['round', 'table_no', 'player1_id', 'player2_id', 'result', 'player1_forfeit', 'player2_forfeit', 'is_bye', 'pairing_warning'];
     const standingsHeaders = ['player_id', 'player_name', 'wins', 'draws', 'losses', 'match_points', 'omw_percent'];
 

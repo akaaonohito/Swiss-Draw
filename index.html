@@ -98,8 +98,18 @@
                                 min="1" 
                                 value="1"
                             >
+                            <input 
+                                type="number" 
+                                id="late-entry-points" 
+                                class="late-entry-field points-field" 
+                                placeholder="初期付与点" 
+                                min="0" 
+                                value="0"
+                            >
                             <button class="btn btn-primary" id="add-late-entry-btn">追加</button>
                         </div>
+
+                        <p class="section-subtitle">例: 遅刻参加に不戦勝相当を与えるなら 3 点、不戦敗なら 0 点のまま登録できます。</p>
 
                         <div id="late-entry-list" class="late-entry-list">
                             <p class="empty-message">途中参加者がいません</p>
@@ -291,7 +301,7 @@
             <section id="edit-matchups" class="page">
                 <div class="page-header">
                     <h1>対戦組み合わせ編集</h1>
-                    <p class="page-subtitle">各ラウンドの対戦組み合わせを手動で編集</p>
+                    <p class="page-subtitle">各ラウンドの対戦組み合わせを手動で編集。行追加で途中参加者やBYEの救済も可能です。</p>
                 </div>
 
                 <div class="edit-controls">
