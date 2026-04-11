@@ -24,6 +24,7 @@ const lateEntryList = document.getElementById('late-entry-list');
 const importBtn = document.getElementById('import-btn');
 const importFileInput = document.getElementById('import-file');
 const exportBtn = document.getElementById('export-btn');
+const resetHistoryBtn = document.getElementById('reset-history-btn');
 const generateMatchupsBtn = document.getElementById('generate-matchups-btn');
 const quickEditMatchupsBtn = document.getElementById('edit-matchups-btn');
 const editRoundSelect = document.getElementById('edit-round-select');
@@ -33,6 +34,8 @@ const editMatchTable = document.getElementById('edit-match-table');
 
 const standingsBody = document.getElementById('standings-body');
 const roundTabsContainer = document.getElementById('round-tabs');
+const APP_STORAGE_KEY = 'swissdraw_autosave_current';
+const SNAPSHOT_PREFIX = 'swissdraw_snapshot_round_';
 
 // ========== Utilities ==========
 function escapeCsvField(value) {
@@ -139,6 +142,124 @@ function nextPlayerId() {
         n += 1;
     }
     return `P${String(n).padStart(3, '0')}`;
+}
+
+function buildAppState() {
+    return {
+        participants: [...participants],
+        participantRecords: participantRecords.map(record => ({ ...record })),
+        lateEntries: lateEntries.map(entry => ({ ...entry })),
+        matchRecords: matchRecords.map(match => ({ ...match })),
+        currentRound,
+        completedRounds: Array.from(completedRounds)
+    };
+}
+
+function applyAppState(state = {}) {
+    participants = Array.isArray(state.participants)
+        ? state.participants.map(name => String(name))
+        : [];
+    participantRecords = Array.isArray(state.participantRecords)
+        ? state.participantRecords.map(record => ({ ...record }))
+        : [];
+    lateEntries = Array.isArray(state.lateEntries)
+        ? state.lateEntries.map(entry => ({ ...entry }))
+        : [];
+    matchRecords = Array.isArray(state.matchRecords)
+        ? state.matchRecords.map(match => ({ ...match }))
+        : [];
+    currentRound = Math.max(1, Math.min(MAX_ROUNDS, Number(state.currentRound) || 1));
+    completedRounds.clear();
+    if (Array.isArray(state.completedRounds)) {
+        state.completedRounds.forEach(round => {
+            const normalized = Number(round);
+            if (normalized >= 1 && normalized <= MAX_ROUNDS) {
+                completedRounds.add(normalized);
+            }
+        });
+    }
+
+    if (participantRecords.length > 0) {
+        participants = participantRecords.map(p => p.player_name);
+        lateEntries = participantRecords
+            .filter(p => Number(p.start_round) > 1)
+            .map(p => ({ name: p.player_name, round: Number(p.start_round) }));
+    }
+}
+
+function refreshUiFromState() {
+    if (editRoundSelect) {
+        editRoundSelect.value = String(currentRound);
+    }
+    updateParticipantList();
+    updateLateEntryList();
+    renderRound1Table();
+    updateStandingsTable();
+    renderEditMatchTable(currentRound);
+    startBtn.disabled = participants.length < 3;
+}
+
+function resetAppState() {
+    participants = [];
+    participantRecords = [];
+    lateEntries = [];
+    matchRecords = [];
+    currentRound = 1;
+    completedRounds.clear();
+    participantInput.value = '';
+    lateEntryNameInput.value = '';
+    lateEntryRoundInput.value = '1';
+    refreshUiFromState();
+}
+
+function saveAppState() {
+    try {
+        localStorage.setItem(APP_STORAGE_KEY, JSON.stringify({
+            savedAt: new Date().toISOString(),
+            state: buildAppState()
+        }));
+    } catch (err) {
+        console.warn('自動保存に失敗しました', err);
+    }
+}
+
+function saveRoundSnapshot(round) {
+    try {
+        localStorage.setItem(`${SNAPSHOT_PREFIX}${round}`, JSON.stringify({
+            savedAt: new Date().toISOString(),
+            round,
+            state: buildAppState()
+        }));
+    } catch (err) {
+        console.warn(`ラウンド${round}のスナップショット保存に失敗しました`, err);
+    }
+}
+
+function loadAppState() {
+    try {
+        const raw = localStorage.getItem(APP_STORAGE_KEY);
+        if (!raw) {
+            return false;
+        }
+
+        const parsed = JSON.parse(raw);
+        applyAppState(parsed.state || parsed);
+        return true;
+    } catch (err) {
+        console.warn('保存データの読み込みに失敗しました', err);
+        return false;
+    }
+}
+
+function clearStoredHistory() {
+    try {
+        localStorage.removeItem(APP_STORAGE_KEY);
+        Object.keys(localStorage)
+            .filter(key => key.startsWith(SNAPSHOT_PREFIX))
+            .forEach(key => localStorage.removeItem(key));
+    } catch (err) {
+        console.warn('保存履歴の削除に失敗しました', err);
+    }
 }
 
 function syncParticipantsFromRecords() {
@@ -570,6 +691,7 @@ function saveRoundResult(round, tableNo, result) {
 
     target.result = result;
     updateStandingsTable();
+    saveAppState();
 }
 
 function isRoundUnlocked(round) {
@@ -622,6 +744,7 @@ function renderRoundPane(round) {
 
     const status = getRoundStatus(round);
     const matches = getRoundMatches(round);
+    const pointsMap = getMatchPointsBeforeRound(round);
 
     if (!isRoundUnlocked(round)) {
         roundPane.innerHTML = `
@@ -645,6 +768,16 @@ function renderRoundPane(round) {
             const p2 = participantRecords.find(p => p.player_id === match.player2_id);
             const p1Name = p1 ? p1.player_name : '-';
             const p2Name = match.is_bye ? 'BYE' : (p2 ? p2.player_name : '-');
+            const p1Points = p1 ? (pointsMap.get(p1.player_id) ?? 0) : 0;
+            const p2Points = p2 ? (pointsMap.get(p2.player_id) ?? 0) : 0;
+            const p1Label = p1
+                ? `<span class="player-name">${p1Name}</span><span class="player-points">${p1Points}pt</span>`
+                : p1Name;
+            const p2Label = match.is_bye
+                ? p2Name
+                : (p2
+                    ? `<span class="player-name">${p2Name}</span><span class="player-points">${p2Points}pt</span>`
+                    : p2Name);
             const warningClass = match.pairing_warning === 'rematch'
                 ? 'warning-rematch'
                 : (match.pairing_warning === 'repeat_bye' ? 'warning-repeat-bye' : '');
@@ -655,10 +788,10 @@ function renderRoundPane(round) {
             return `
                 <tr data-table-no="${match.table_no}" class="${warningClass}">
                     <td>${match.table_no}</td>
-                    <td class="player-cell">${p1Name}</td>
+                    <td class="player-cell">${p1Label}</td>
                     <td class="forfeit-cell">-</td>
                     <td class="score-cell">${match.is_bye ? '不戦勝' : '-'}</td>
-                    <td class="player-cell">${p2Name}</td>
+                    <td class="player-cell">${p2Label}</td>
                     <td class="forfeit-cell">-</td>
                     <td class="result-cell">
                         <select class="result-select" data-round="${round}" data-table-no="${match.table_no}" ${match.is_bye || completedRounds.has(round) ? 'disabled' : ''}>
@@ -755,6 +888,7 @@ function generateRoundMatchups(round) {
     replaceRoundMatches(round, generated);
     renderAllRoundPanes();
     updateStandingsTable();
+    saveAppState();
 }
 
 function completeRound(round) {
@@ -768,15 +902,19 @@ function completeRound(round) {
     }
 
     completedRounds.add(round);
+    saveAppState();
+    saveRoundSnapshot(round);
 
     if (round < MAX_ROUNDS) {
         currentRound = Math.max(currentRound, round + 1);
         renderAllRoundPanes();
         switchPage('matchups');
         switchToRound(currentRound);
+        saveAppState();
         alert(`ラウンド${round}を完了しました。次はラウンド${currentRound}です。`);
     } else {
         renderAllRoundPanes();
+        saveAppState();
         alert('最終ラウンドを完了しました');
     }
 }
@@ -822,6 +960,7 @@ registerBtn.addEventListener('click', () => {
     renderRound1Table();
     updateStandingsTable();
     participantInput.value = '';
+    saveAppState();
 
     if (acceptedNames.length < uniqueCandidates.length) {
         alert(`最大${MAX_PARTICIPANTS}人のため、${acceptedNames.length}人のみ追加しました`);
@@ -834,18 +973,8 @@ registerBtn.addEventListener('click', () => {
 
 resetBtn.addEventListener('click', () => {
     if (confirm('すべての参加者・対戦データを削除してもよろしいですか？')) {
-        participants = [];
-        participantRecords = [];
-        lateEntries = [];
-        matchRecords = [];
-        currentRound = 1;
-        completedRounds.clear();
-        participantInput.value = '';
-        updateParticipantList();
-        updateLateEntryList();
-        renderRound1Table();
-        updateStandingsTable();
-        startBtn.disabled = true;
+        resetAppState();
+        saveAppState();
     }
 });
 
@@ -885,6 +1014,7 @@ function updateParticipantList() {
             updateLateEntryList();
             renderRound1Table();
             updateStandingsTable();
+            saveAppState();
 
             if (participants.length < 3) {
                 startBtn.disabled = true;
@@ -930,6 +1060,7 @@ addLateEntryBtn.addEventListener('click', () => {
     lateEntryNameInput.value = '';
     lateEntryRoundInput.value = '1';
     lateEntryNameInput.focus();
+    saveAppState();
 
     if (participants.length >= 3) {
         startBtn.disabled = false;
@@ -974,6 +1105,7 @@ function updateLateEntryList() {
             updateLateEntryList();
             renderRound1Table();
             updateStandingsTable();
+            saveAppState();
         });
     });
 }
@@ -1093,6 +1225,7 @@ function saveEditRound(round) {
     renderAllRoundPanes();
     updateStandingsTable();
     renderEditMatchTable(round);
+    saveAppState();
     alert(`ラウンド${round}の組み合わせを保存しました`);
 }
 
@@ -1165,6 +1298,7 @@ function importParticipantsCsv(rows) {
     currentRound = 1;
     completedRounds.clear();
     syncParticipantsFromRecords();
+    saveAppState();
 }
 
 function importMatchesCsv(rows) {
@@ -1214,6 +1348,7 @@ function importMatchesCsv(rows) {
     currentRound = Math.min(MAX_ROUNDS, Math.max(1, completedRounds.size + 1));
     renderRound1Table();
     updateStandingsTable();
+    saveAppState();
 }
 
 function importSimpleParticipantCsv(rows) {
@@ -1225,6 +1360,7 @@ function importSimpleParticipantCsv(rows) {
         ensureParticipantRecord(name, 1);
     });
     syncParticipantsFromRecords();
+    saveAppState();
 }
 
 function importJsonData(text) {
@@ -1259,6 +1395,7 @@ function importJsonData(text) {
     currentRound = Math.min(MAX_ROUNDS, Math.max(1, completedRounds.size + 1));
 
     syncParticipantsFromRecords();
+    saveAppState();
 }
 
 exportBtn.addEventListener('click', () => {
@@ -1276,6 +1413,18 @@ exportBtn.addEventListener('click', () => {
 
     alert('participants.csv / matches.csv / standings.csv をエクスポートしました');
 });
+
+if (resetHistoryBtn) {
+    resetHistoryBtn.addEventListener('click', () => {
+        if (!confirm('保存中の自動保存データと各ラウンドの履歴をすべて削除し、新規イベント用に初期化します。よろしいですか？')) {
+            return;
+        }
+
+        clearStoredHistory();
+        resetAppState();
+        alert('保存履歴を削除し、新規イベント用に初期化しました');
+    });
+}
 
 // ========== Matchups (Round 1) ==========
 generateMatchupsBtn.addEventListener('click', () => {
@@ -1328,9 +1477,20 @@ document.addEventListener('DOMContentLoaded', () => {
         }
     }
 
-    updateParticipantList();
-    updateLateEntryList();
-    updateStandingsTable();
-    renderRound1Table();
-    renderEditMatchTable(1);
+    if (!loadAppState()) {
+        refreshUiFromState();
+    } else {
+        refreshUiFromState();
+        switchToRound(currentRound);
+    }
+});
+
+window.addEventListener('beforeunload', () => {
+    saveAppState();
+});
+
+document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') {
+        saveAppState();
+    }
 });

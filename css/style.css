@@ -565,6 +565,20 @@ body {
     width: 200px;
 }
 
+.player-name {
+    margin-right: 8px;
+}
+
+.player-points {
+    display: inline-block;
+    padding: 2px 8px;
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 700;
+    background-color: rgba(59, 130, 246, 0.14);
+    color: #93c5fd;
+}
+
 .player-select,
 .score-input {
     width: 100%;
