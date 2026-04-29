@@ -701,17 +701,42 @@ function replaceRoundMatches(round, newMatches) {
     ];
 }
 
+function hasLaterRoundMatches(round) {
+    return matchRecords.some(match => Number(match.round) > Number(round));
+}
+
 function saveRoundResult(round, tableNo, result) {
     const target = matchRecords.find(
         match => Number(match.round) === Number(round) && Number(match.table_no) === Number(tableNo)
     );
     if (!target) {
-        return;
+        return false;
+    }
+
+    if (target.result === result) {
+        return true;
+    }
+
+    if (completedRounds.has(round)) {
+        if (!result) {
+            alert('完了済みラウンドの結果を未入力には戻せません');
+            return false;
+        }
+
+        const laterRoundNotice = hasLaterRoundMatches(round)
+            ? '\n\n作成済みの後続ラウンド組み合わせは自動変更されません。必要に応じて「組み合わせ編集」で実態に合わせてください。'
+            : '';
+        const ok = confirm(`ラウンド${round}は完了済みです。結果を修正すると順位表と以降ラウンドの表示ポイントが再計算されます。${laterRoundNotice}\n\nこの結果を修正しますか？`);
+        if (!ok) {
+            return false;
+        }
     }
 
     target.result = result;
     updateStandingsTable();
+    renderAllRoundPanes();
     saveAppState();
+    return true;
 }
 
 function isRoundUnlocked(round) {
@@ -765,6 +790,9 @@ function renderRoundPane(round) {
     const status = getRoundStatus(round);
     const matches = getRoundMatches(round);
     const pointsMap = getMatchPointsBeforeRound(round);
+    const correctionNotice = completedRounds.has(round)
+        ? '<p class="round-correction-note">完了済みラウンドです。結果は修正できますが、作成済みの後続ラウンド組み合わせは自動変更されません。</p>'
+        : '';
 
     if (!isRoundUnlocked(round)) {
         roundPane.innerHTML = `
@@ -826,6 +854,7 @@ function renderRoundPane(round) {
             <h3>ラウンド ${round}</h3>
             <p class="round-status">ステータス: <span class="status-badge ${status.className}">${status.label}</span></p>
         </div>
+        ${correctionNotice}
 
         <div class="match-table-wrapper">
             <table class="match-table">
@@ -856,7 +885,13 @@ function renderRoundPane(round) {
         select.addEventListener('change', () => {
             const selectedRound = Number(select.getAttribute('data-round'));
             const tableNo = Number(select.getAttribute('data-table-no'));
-            saveRoundResult(selectedRound, tableNo, select.value);
+            const previousValue = select.getAttribute('data-current-result') || '';
+            const saved = saveRoundResult(selectedRound, tableNo, select.value);
+            if (!saved) {
+                select.value = previousValue;
+                return;
+            }
+            select.setAttribute('data-current-result', select.value);
         });
     });
 
@@ -893,11 +928,11 @@ function renderRound1Table() {
 }
 
 function buildResultSelectHtml(round, match) {
-    const disabledAttr = completedRounds.has(round) ? 'disabled' : '';
+    const currentResult = match.result || '';
 
     if (match.is_bye) {
         return `
-            <select class="result-select" data-round="${round}" data-table-no="${match.table_no}" ${disabledAttr}>
+            <select class="result-select" data-round="${round}" data-table-no="${match.table_no}" data-current-result="${currentResult}">
                 <option value="win1" ${match.result === 'win1' ? 'selected' : ''}>不戦勝</option>
                 <option value="draw" ${match.result === 'draw' ? 'selected' : ''}>不戦分</option>
                 <option value="double_loss" ${match.result === 'double_loss' ? 'selected' : ''}>不戦敗</option>
@@ -906,7 +941,7 @@ function buildResultSelectHtml(round, match) {
     }
 
     return `
-        <select class="result-select" data-round="${round}" data-table-no="${match.table_no}" ${disabledAttr}>
+        <select class="result-select" data-round="${round}" data-table-no="${match.table_no}" data-current-result="${currentResult}">
             <option value="">未入力</option>
             <option value="win1" ${match.result === 'win1' ? 'selected' : ''}>プレイヤー1勝利</option>
             <option value="win2" ${match.result === 'win2' ? 'selected' : ''}>プレイヤー2勝利</option>
