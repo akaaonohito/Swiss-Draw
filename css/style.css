@@ -273,6 +273,11 @@ body {
     animation: slideIn 0.3s ease-out;
 }
 
+.participant-item.participant-dropped {
+    border-left-color: var(--warning-color);
+    opacity: 0.78;
+}
+
 @keyframes slideIn {
     from {
         opacity: 0;
@@ -287,6 +292,37 @@ body {
 .participant-name {
     font-weight: 500;
     color: var(--text-primary);
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+
+.participant-status {
+    color: var(--warning-color);
+    font-size: 12px;
+    font-weight: 600;
+}
+
+.participant-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.drop-btn {
+    background-color: transparent;
+    border: 1px solid var(--warning-color);
+    border-radius: 4px;
+    color: var(--warning-color);
+    cursor: pointer;
+    font-size: 12px;
+    font-weight: 600;
+    padding: 4px 8px;
+    transition: all 0.3s ease;
+}
+
+.drop-btn:hover {
+    background-color: rgba(245, 158, 11, 0.12);
 }
 
 .remove-btn {

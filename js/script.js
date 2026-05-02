@@ -136,6 +136,18 @@ function normalizeBoolean(value) {
     return text === 'true' || text === '1' || text === 'yes';
 }
 
+function normalizeDropRound(value) {
+    if (value === '' || value == null) {
+        return null;
+    }
+    const round = Number(value);
+    return Number.isFinite(round) ? round : null;
+}
+
+function formatDropRoundLabel(dropRound) {
+    return dropRound > 0 ? `R${dropRound}後` : 'R1前';
+}
+
 function nextPlayerId() {
     const used = new Set(participantRecords.map(p => p.player_id));
     let n = 1;
@@ -183,6 +195,7 @@ function applyAppState(state = {}) {
     if (participantRecords.length > 0) {
         participantRecords = participantRecords.map(record => ({
             ...record,
+            drop_round: normalizeDropRound(record.drop_round) ?? '',
             initial_match_points: Number(record.initial_match_points || 0)
         }));
         participants = participantRecords.map(p => p.player_name);
@@ -318,6 +331,7 @@ function calculateStandings(records, matches) {
         statsMap.set(p.player_id, {
             player_id: p.player_id,
             player_name: p.player_name,
+            drop_round: normalizeDropRound(p.drop_round),
             wins: 0,
             draws: 0,
             losses: 0,
@@ -393,6 +407,7 @@ function calculateStandings(records, matches) {
         standings.push({
             player_id: s.player_id,
             player_name: s.player_name,
+            drop_round: s.drop_round,
             wins: s.wins,
             draws: s.draws,
             losses: s.losses,
@@ -431,10 +446,13 @@ function updateStandingsTable() {
     standingsBody.innerHTML = standings.map((row, index) => {
         const matchSummary = `${row.wins}/${row.draws}/${row.losses}`;
         const adjustmentLabel = row.initial_match_points > 0 ? ` <span class="standings-adjustment">初期+${row.initial_match_points}pt</span>` : '';
+        const dropLabel = row.drop_round !== null && row.drop_round !== undefined
+            ? ` <span class="standings-adjustment">棄権: ${formatDropRoundLabel(row.drop_round)}</span>`
+            : '';
         return `
             <tr>
                 <td>${index + 1}</td>
-                <td>${row.player_name}${adjustmentLabel}</td>
+                <td>${row.player_name}${adjustmentLabel}${dropLabel}</td>
                 <td>${row.match_points}</td>
                 <td>${matchSummary}</td>
                 <td>${row.omw_percent}%</td>
@@ -524,12 +542,24 @@ function getRoundMatches(round) {
         .sort((a, b) => Number(a.table_no) - Number(b.table_no));
 }
 
+function hasPlayerMatchRecords(playerId) {
+    return matchRecords.some(match => match.player1_id === playerId || match.player2_id === playerId);
+}
+
+function hasPlayerMatchInRound(playerId, round) {
+    return getRoundMatches(round).some(match => match.player1_id === playerId || match.player2_id === playerId);
+}
+
+function getLastCompletedRound() {
+    return completedRounds.size > 0 ? Math.max(...completedRounds) : 0;
+}
+
 function getActivePlayersForRound(round) {
     return participantRecords.filter(p => {
         const startRound = Number(p.start_round || 1);
-        const dropRound = p.drop_round ? Number(p.drop_round) : null;
+        const dropRound = normalizeDropRound(p.drop_round);
         const started = startRound <= round;
-        const notDropped = !dropRound || round <= dropRound;
+        const notDropped = dropRound === null || round <= dropRound;
         return started && notDropped;
     });
 }
@@ -1074,18 +1104,65 @@ function updateParticipantList() {
     }
 
     participantList.innerHTML = participants
-        .map((name, index) => `
-            <div class="participant-item">
-                <span class="participant-name">${name}</span>
-                <button class="remove-btn" data-index="${index}" title="削除">×</button>
+        .map((name, index) => {
+            const record = participantRecords.find(p => p.player_name === name);
+            const dropRound = normalizeDropRound(record?.drop_round);
+            const isDropped = dropRound !== null;
+            const statusLabel = isDropped ? `<span class="participant-status">棄権: ${formatDropRoundLabel(dropRound)}</span>` : '';
+            const dropButton = record
+                ? `<button class="drop-btn" data-index="${index}" title="${isDropped ? '棄権を取り消す' : '途中棄権'}">${isDropped ? '復帰' : '棄権'}</button>`
+                : '';
+            return `
+            <div class="participant-item ${isDropped ? 'participant-dropped' : ''}">
+                <span class="participant-name">${name}${statusLabel}</span>
+                <div class="participant-actions">
+                    ${dropButton}
+                    <button class="remove-btn" data-index="${index}" title="削除">×</button>
+                </div>
             </div>
-        `)
+        `;
+        })
         .join('');
+
+    document.querySelectorAll('.participant-item .drop-btn').forEach(btn => {
+        btn.addEventListener('click', () => {
+            const index = Number(btn.getAttribute('data-index'));
+            const name = participants[index];
+            const record = participantRecords.find(p => p.player_name === name);
+            if (!record) {
+                return;
+            }
+
+            const currentDropRound = normalizeDropRound(record.drop_round);
+            if (currentDropRound !== null) {
+                record.drop_round = '';
+            } else {
+                const pairedThisRound = hasPlayerMatchInRound(record.player_id, currentRound);
+                const lastActiveRound = pairedThisRound ? currentRound : getLastCompletedRound();
+                if (!confirm(`${name}を途中棄権にします。過去の対戦履歴は保持し、ラウンド${lastActiveRound + 1}以降の組み合わせから除外します。よろしいですか？`)) {
+                    return;
+                }
+                record.drop_round = Math.max(0, lastActiveRound);
+            }
+
+            updateParticipantList();
+            renderRound1Table();
+            updateStandingsTable();
+            renderEditMatchTable(Number(editRoundSelect?.value || currentRound));
+            saveAppState();
+        });
+    });
 
     document.querySelectorAll('.participant-item .remove-btn').forEach(btn => {
         btn.addEventListener('click', () => {
             const index = Number(btn.getAttribute('data-index'));
             const name = participants[index];
+            const record = participantRecords.find(p => p.player_name === name);
+
+            if (record && hasPlayerMatchRecords(record.player_id)) {
+                alert('この参加者には対戦履歴があります。履歴を保持するため、削除ではなく「棄権」を使用してください。');
+                return;
+            }
 
             participants.splice(index, 1);
             participantRecords = participantRecords.filter(p => p.player_name !== name);
@@ -1182,6 +1259,12 @@ function updateLateEntryList() {
 
             if (removed) {
                 const i = participants.indexOf(removed.name);
+                const record = participantRecords.find(p => p.player_name === removed.name);
+                if (record && hasPlayerMatchRecords(record.player_id)) {
+                    lateEntries.splice(index, 0, removed);
+                    alert('この途中参加者には対戦履歴があります。履歴を保持するため、削除ではなく参加者一覧の「棄権」を使用してください。');
+                    return;
+                }
                 if (i >= 0) {
                     participants.splice(i, 1);
                 }
@@ -1510,7 +1593,7 @@ function importParticipantsCsv(rows) {
             player_id: id,
             player_name: name,
             start_round: Number(row.start_round || 1),
-            drop_round: row.drop_round ? Number(row.drop_round) : '',
+            drop_round: normalizeDropRound(row.drop_round) ?? '',
             initial_match_points: Number(row.initial_match_points || 0)
         });
     });
@@ -1601,6 +1684,7 @@ function importJsonData(text) {
     if (Array.isArray(parsed.participantRecords)) {
         participantRecords = parsed.participantRecords.map(record => ({
             ...record,
+            drop_round: normalizeDropRound(record.drop_round) ?? '',
             initial_match_points: Number(record.initial_match_points || 0)
         }));
     }
