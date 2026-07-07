@@ -1,0 +1,267 @@
+<?php
+/**
+ * Plugin Name: Swiss Draw Frontend Manager
+ * Description: Frontend Swiss draw event manager with multiple event support.
+ * Version: 1.0.2
+ * Author: Swiss Draw
+ * Text Domain: swiss-draw-wp
+ */
+
+if (!defined('ABSPATH')) {
+    exit;
+}
+
+final class Swiss_Draw_WP_Plugin
+{
+    private const OPTION_KEY = 'swiss_draw_wp_events';
+    private const REST_NAMESPACE = 'swiss-draw/v1';
+
+    public function __construct()
+    {
+        add_action('wp_enqueue_scripts', [$this, 'register_assets']);
+        add_action('rest_api_init', [$this, 'register_routes']);
+        add_shortcode('swiss_draw', [$this, 'render_shortcode']);
+    }
+
+    public function register_assets(): void
+    {
+        $base_url = plugin_dir_url(__FILE__);
+        $version = '1.0.2';
+
+        wp_register_style(
+            'swiss-draw-wp',
+            $base_url . 'assets/style.css',
+            [],
+            $version
+        );
+
+        wp_register_script(
+            'swiss-draw-wp',
+            $base_url . 'assets/script.js',
+            [],
+            $version,
+            true
+        );
+    }
+
+    public function render_shortcode(): string
+    {
+        wp_enqueue_style('swiss-draw-wp');
+        wp_enqueue_script('swiss-draw-wp');
+        wp_localize_script('swiss-draw-wp', 'SwissDrawWP', [
+            'restUrl' => esc_url_raw(rest_url(self::REST_NAMESPACE)),
+            'nonce' => wp_create_nonce('wp_rest'),
+        ]);
+
+        ob_start();
+        include __DIR__ . '/templates/app.php';
+        return ob_get_clean();
+    }
+
+    public function register_routes(): void
+    {
+        register_rest_route(self::REST_NAMESPACE, '/events', [
+            [
+                'methods' => WP_REST_Server::READABLE,
+                'callback' => [$this, 'list_events'],
+                'permission_callback' => [$this, 'can_manage_frontend'],
+            ],
+            [
+                'methods' => WP_REST_Server::CREATABLE,
+                'callback' => [$this, 'create_event'],
+                'permission_callback' => [$this, 'can_manage_frontend'],
+            ],
+        ]);
+
+        register_rest_route(self::REST_NAMESPACE, '/events/(?P<id>[A-Za-z0-9_-]+)', [
+            [
+                'methods' => WP_REST_Server::READABLE,
+                'callback' => [$this, 'get_event'],
+                'permission_callback' => [$this, 'can_manage_frontend'],
+            ],
+            [
+                'methods' => WP_REST_Server::EDITABLE,
+                'callback' => [$this, 'update_event'],
+                'permission_callback' => [$this, 'can_manage_frontend'],
+            ],
+            [
+                'methods' => WP_REST_Server::DELETABLE,
+                'callback' => [$this, 'delete_event'],
+                'permission_callback' => [$this, 'can_manage_frontend'],
+            ],
+        ]);
+    }
+
+    public function can_manage_frontend(): bool
+    {
+        return current_user_can('edit_posts');
+    }
+
+    public function list_events(): WP_REST_Response
+    {
+        $events = $this->get_events();
+        $summary = array_map(static function (array $event): array {
+            return [
+                'id' => $event['id'],
+                'name' => $event['name'],
+                'createdAt' => $event['createdAt'] ?? '',
+                'updatedAt' => $event['updatedAt'] ?? '',
+                'participantCount' => count($event['state']['participantRecords'] ?? []),
+                'currentRound' => $event['state']['currentRound'] ?? 1,
+            ];
+        }, array_values($events));
+
+        usort($summary, static function (array $a, array $b): int {
+            return strcmp($b['updatedAt'], $a['updatedAt']);
+        });
+
+        return new WP_REST_Response(['events' => $summary]);
+    }
+
+    public function create_event(WP_REST_Request $request): WP_REST_Response
+    {
+        $name = sanitize_text_field((string) $request->get_param('name'));
+        if ($name === '') {
+            return new WP_REST_Response(['message' => 'イベント名を入力してください'], 400);
+        }
+
+        $events = $this->get_events();
+        $id = wp_generate_uuid4();
+        $now = current_time('mysql', true);
+        $state_param = $request->get_param('state');
+        $state = $this->sanitize_state(is_array($state_param) ? $state_param : []);
+
+        $events[$id] = [
+            'id' => $id,
+            'name' => $name,
+            'createdAt' => $now,
+            'updatedAt' => $now,
+            'state' => $state,
+        ];
+
+        $this->save_events($events);
+        return new WP_REST_Response($events[$id], 201);
+    }
+
+    public function get_event(WP_REST_Request $request): WP_REST_Response
+    {
+        $events = $this->get_events();
+        $id = sanitize_key((string) $request['id']);
+
+        if (!isset($events[$id])) {
+            return new WP_REST_Response(['message' => 'イベントが見つかりません'], 404);
+        }
+
+        return new WP_REST_Response($events[$id]);
+    }
+
+    public function update_event(WP_REST_Request $request): WP_REST_Response
+    {
+        $events = $this->get_events();
+        $id = sanitize_key((string) $request['id']);
+
+        if (!isset($events[$id])) {
+            return new WP_REST_Response(['message' => 'イベントが見つかりません'], 404);
+        }
+
+        $name = sanitize_text_field((string) $request->get_param('name'));
+        if ($name !== '') {
+            $events[$id]['name'] = $name;
+        }
+
+        if ($request->has_param('state')) {
+            $state_param = $request->get_param('state');
+            $events[$id]['state'] = $this->sanitize_state(is_array($state_param) ? $state_param : []);
+        }
+
+        $events[$id]['updatedAt'] = current_time('mysql', true);
+        $this->save_events($events);
+
+        return new WP_REST_Response($events[$id]);
+    }
+
+    public function delete_event(WP_REST_Request $request): WP_REST_Response
+    {
+        $events = $this->get_events();
+        $id = sanitize_key((string) $request['id']);
+
+        if (!isset($events[$id])) {
+            return new WP_REST_Response(['message' => 'イベントが見つかりません'], 404);
+        }
+
+        unset($events[$id]);
+        $this->save_events($events);
+
+        return new WP_REST_Response(['deleted' => true]);
+    }
+
+    private function get_events(): array
+    {
+        $events = get_option(self::OPTION_KEY, []);
+        return is_array($events) ? $events : [];
+    }
+
+    private function save_events(array $events): void
+    {
+        update_option(self::OPTION_KEY, $events, false);
+    }
+
+    private function sanitize_state(array $state): array
+    {
+        $participants = array_filter($state['participants'] ?? [], 'is_scalar');
+        $participant_records = array_filter($state['participantRecords'] ?? [], 'is_array');
+        $late_entries = array_filter($state['lateEntries'] ?? [], 'is_array');
+        $match_records = array_filter($state['matchRecords'] ?? [], 'is_array');
+
+        return [
+            'participants' => array_values(array_map('sanitize_text_field', $participants)),
+            'participantRecords' => array_values(array_map([$this, 'sanitize_participant'], $participant_records)),
+            'lateEntries' => array_values(array_map([$this, 'sanitize_late_entry'], $late_entries)),
+            'matchRecords' => array_values(array_map([$this, 'sanitize_match'], $match_records)),
+            'currentRound' => max(1, min(5, absint($state['currentRound'] ?? 1))),
+            'completedRounds' => array_values(array_filter(array_map('absint', $state['completedRounds'] ?? []), static function (int $round): bool {
+                return $round >= 1 && $round <= 5;
+            })),
+        ];
+    }
+
+    private function sanitize_participant(array $participant): array
+    {
+        return [
+            'player_id' => sanitize_key((string) ($participant['player_id'] ?? '')),
+            'player_name' => sanitize_text_field((string) ($participant['player_name'] ?? '')),
+            'start_round' => max(1, min(5, absint($participant['start_round'] ?? 1))),
+            'drop_round' => $participant['drop_round'] === '' || $participant['drop_round'] === null ? '' : absint($participant['drop_round']),
+            'initial_match_points' => intval($participant['initial_match_points'] ?? 0),
+        ];
+    }
+
+    private function sanitize_late_entry(array $entry): array
+    {
+        return [
+            'name' => sanitize_text_field((string) ($entry['name'] ?? '')),
+            'round' => max(1, min(5, absint($entry['round'] ?? 1))),
+            'initial_match_points' => intval($entry['initial_match_points'] ?? 0),
+        ];
+    }
+
+    private function sanitize_match(array $match): array
+    {
+        $allowed_results = ['', 'win1', 'win2', 'draw', 'double_loss'];
+        $result = sanitize_key((string) ($match['result'] ?? ''));
+
+        return [
+            'round' => max(1, min(5, absint($match['round'] ?? 1))),
+            'table_no' => absint($match['table_no'] ?? 1),
+            'player1_id' => sanitize_key((string) ($match['player1_id'] ?? '')),
+            'player2_id' => sanitize_key((string) ($match['player2_id'] ?? '')),
+            'result' => in_array($result, $allowed_results, true) ? $result : '',
+            'player1_forfeit' => (bool) ($match['player1_forfeit'] ?? false),
+            'player2_forfeit' => (bool) ($match['player2_forfeit'] ?? false),
+            'is_bye' => (bool) ($match['is_bye'] ?? false),
+            'pairing_warning' => sanitize_key((string) ($match['pairing_warning'] ?? '')),
+        ];
+    }
+}
+
+new Swiss_Draw_WP_Plugin();
