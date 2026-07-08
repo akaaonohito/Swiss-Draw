@@ -643,6 +643,13 @@ body {
     transition: border-color 0.3s ease;
 }
 
+.player-select option,
+.round-select option,
+.result-select option {
+    background-color: #ffffff;
+    color: #0f172a;
+}
+
 .player-select:focus,
 .score-input:focus {
     outline: none;
