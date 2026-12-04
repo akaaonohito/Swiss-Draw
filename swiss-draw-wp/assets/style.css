@@ -213,6 +213,172 @@
 .swiss-draw-app .sd-notice[data-kind=error] { background: #fce8eb; color: var(--sd-danger); }
 .swiss-draw-app .sd-warn-text { color: #744b05; }
 .swiss-draw-app .sd-muted { color: var(--sd-muted); }
+.swiss-draw-app .sd-sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
+}
+.swiss-draw-app .sd-page-header-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: 12px;
+}
+.swiss-draw-app .sd-header-timer {
+    border: 1px solid rgba(159, 224, 203, .5);
+    border-radius: 999px;
+    background: rgba(159, 224, 203, .16);
+    color: #fff;
+    padding: 4px 11px;
+    font-size: .85rem;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+.swiss-draw-app .sd-header-timer:hover { background: rgba(159, 224, 203, .28); }
+.swiss-draw-app .sd-header-timer[data-timer-phase=warning] {
+    background: #fff3db;
+    border-color: #e6b85c;
+    color: #704b02;
+}
+.swiss-draw-app .sd-header-timer[data-timer-phase=overtime] {
+    background: #fce8eb;
+    border-color: #d78a94;
+    color: var(--sd-danger);
+}
+.swiss-draw-app .sd-timer-card {
+    margin-bottom: 14px;
+    display: grid;
+    gap: 14px;
+    border-left: 5px solid var(--sd-brand);
+}
+.swiss-draw-app .sd-timer-card[data-timer-phase=warning] {
+    background: #fffaf0;
+    border-color: #e6c278;
+    border-left-color: #aa690c;
+}
+.swiss-draw-app .sd-timer-card[data-timer-phase=overtime] {
+    background: #fff5f6;
+    border-color: #dfb0b6;
+    border-left-color: var(--sd-danger);
+}
+.swiss-draw-app .sd-timer-main {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 14px;
+}
+.swiss-draw-app .sd-timer-readout { display: grid; gap: 4px; }
+.swiss-draw-app .sd-timer-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.swiss-draw-app .sd-timer-badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 9px;
+    border-radius: 999px;
+    background: #eaf0f2;
+    color: var(--sd-muted);
+    font-size: .78rem;
+    font-weight: 700;
+}
+.swiss-draw-app .sd-timer-card[data-timer-phase=running] .sd-timer-badge { background: var(--sd-mint); color: var(--sd-brand-dark); }
+.swiss-draw-app .sd-timer-card[data-timer-phase=warning] .sd-timer-badge { background: #fff0cc; color: #704b02; }
+.swiss-draw-app .sd-timer-card[data-timer-phase=overtime] .sd-timer-badge { background: #f9d8dd; color: var(--sd-danger); }
+.swiss-draw-app .sd-timer-clock {
+    font-size: clamp(2rem, 5vw, 2.8rem);
+    font-weight: 700;
+    line-height: 1.1;
+    letter-spacing: .03em;
+    font-variant-numeric: tabular-nums;
+    color: var(--sd-ink);
+}
+.swiss-draw-app .sd-timer-card[data-timer-phase=warning] .sd-timer-clock { color: #8a5200; }
+.swiss-draw-app .sd-timer-card[data-timer-phase=overtime] .sd-timer-clock { color: var(--sd-danger); }
+.swiss-draw-app .sd-timer-setup {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 12px;
+    padding-top: 12px;
+    border-top: 1px solid var(--sd-border);
+}
+.swiss-draw-app .sd-timer-setup-label { font-size: .85rem; font-weight: 700; color: var(--sd-muted); }
+.swiss-draw-app .sd-timer-preset.sd-preset-active {
+    background: var(--sd-mint);
+    border-color: var(--sd-brand);
+    color: var(--sd-brand-dark);
+}
+.swiss-draw-app .sd-timer-custom {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+}
+.swiss-draw-app .sd-timer-custom input {
+    width: 4.8rem;
+    min-height: 36px;
+    padding: 4px 8px;
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+}
+.swiss-draw-app .sd-timer-overlay {
+    position: fixed;
+    inset: 0;
+    z-index: 9999;
+    display: grid;
+    place-items: center;
+    padding: clamp(20px, 4vw, 48px);
+    background: #0d2128;
+    color: #fff;
+    text-align: center;
+}
+.swiss-draw-app .sd-timer-overlay[data-timer-phase=warning] { background: #3b2604; }
+.swiss-draw-app .sd-timer-overlay[data-timer-phase=overtime] { background: #4a1119; }
+.swiss-draw-app .sd-timer-overlay-inner {
+    width: min(920px, 100%);
+    display: grid;
+    gap: clamp(16px, 3vw, 28px);
+    justify-items: center;
+}
+.swiss-draw-app .sd-timer-overlay-caption {
+    font-size: clamp(1.1rem, 2.6vw, 1.8rem);
+    font-weight: 700;
+    color: #cfe4e6;
+}
+.swiss-draw-app .sd-timer-overlay-badge {
+    display: inline-flex;
+    padding: 6px 16px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, .14);
+    font-size: clamp(.95rem, 2vw, 1.2rem);
+    font-weight: 700;
+}
+.swiss-draw-app .sd-timer-overlay-clock {
+    font-size: clamp(4.5rem, 18vw, 12rem);
+    font-weight: 700;
+    line-height: 1;
+    letter-spacing: .04em;
+    font-variant-numeric: tabular-nums;
+}
+.swiss-draw-app .sd-timer-overlay-actions { justify-content: center; }
+.swiss-draw-app .sd-timer-overlay .sd-button {
+    background: rgba(255, 255, 255, .12);
+    border-color: rgba(255, 255, 255, .36);
+    color: #fff;
+}
+.swiss-draw-app .sd-timer-overlay .sd-button:hover:not(:disabled) { background: rgba(255, 255, 255, .24); }
+.swiss-draw-app .sd-timer-overlay .sd-button.sd-primary {
+    background: #9fe0cb;
+    border-color: #9fe0cb;
+    color: #0d2128;
+}
+.swiss-draw-app .sd-timer-overlay .sd-button.sd-primary:hover:not(:disabled) { background: #bdecd9; }
 
 @container (max-width: 720px) {
     .swiss-draw-app .sd-grid { grid-template-columns: 1fr; }
@@ -248,16 +414,109 @@
     }
     .swiss-draw-print-sheet h1 { margin: 0 0 2mm; font-size: 20pt; font-weight: 700; line-height: 1.2; }
     .swiss-draw-print-sheet p { margin: 0 0 5mm; overflow-wrap: anywhere; }
-    .swiss-draw-print-sheet table { width: 100%; border-collapse: collapse; table-layout: fixed; }
-    .swiss-draw-print-sheet :is(th, td) { border: 0.25mm solid #555; padding: 1mm 3mm; text-align: left; }
-    .swiss-draw-print-sheet tr { height: 12mm; break-inside: avoid; }
-    .swiss-draw-print-sheet thead tr { height: 10mm; }
-    .swiss-draw-print-sheet :is(td, th):first-child { width: 14mm; text-align: center; }
-    .swiss-draw-print-sheet td span {
+    .swiss-draw-print-sheet.sd-print-pairings table { width: 100%; border-collapse: collapse; table-layout: fixed; }
+    .swiss-draw-print-sheet.sd-print-pairings :is(th, td) { border: 0.25mm solid #555; padding: 1mm 3mm; text-align: left; }
+    .swiss-draw-print-sheet.sd-print-pairings tr { height: 12mm; break-inside: avoid; }
+    .swiss-draw-print-sheet.sd-print-pairings thead tr { height: 10mm; }
+    .swiss-draw-print-sheet.sd-print-pairings :is(td, th):first-child { width: 14mm; text-align: center; }
+    .swiss-draw-print-sheet.sd-print-pairings td span {
         display: -webkit-box;
         -webkit-box-orient: vertical;
         -webkit-line-clamp: 2;
         overflow: hidden;
         overflow-wrap: anywhere;
+    }
+
+    /* マッチスリップ印刷（A4縦 2列×4行 = 8卓/ページ） */
+    .swiss-draw-print-sheet.sd-print-slips { font-size: 9pt; line-height: 1.3; }
+    .swiss-draw-print-sheet .sd-slip-page {
+        display: grid;
+        grid-template-columns: repeat(2, 1fr);
+        gap: 4mm;
+    }
+    .swiss-draw-print-sheet .sd-slip-page:not(:last-child) {
+        break-after: page;
+        page-break-after: always;
+    }
+    .swiss-draw-print-sheet .sd-slip-card {
+        display: flex;
+        flex-direction: column;
+        justify-content: space-between;
+        height: 63mm;
+        padding: 2.5mm 3mm;
+        border: 0.35mm dashed #555;
+        break-inside: avoid;
+        page-break-inside: avoid;
+    }
+    .swiss-draw-print-sheet .sd-slip-head {
+        display: flex;
+        align-items: baseline;
+        justify-content: space-between;
+        gap: 2mm;
+        padding-bottom: 1.5mm;
+        border-bottom: 0.3mm solid #333;
+    }
+    .swiss-draw-print-sheet .sd-slip-meta {
+        font-size: 8.5pt;
+        color: #333;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+    .swiss-draw-print-sheet .sd-slip-table { font-size: 13pt; white-space: nowrap; }
+    .swiss-draw-print-sheet .sd-slip-grid {
+        width: 100%;
+        border-collapse: collapse;
+        table-layout: fixed;
+        margin-block: 1.5mm;
+    }
+    .swiss-draw-print-sheet .sd-slip-grid :is(th, td) {
+        border: 0.25mm solid #555;
+        padding: 1mm 1.5mm;
+        text-align: left;
+    }
+    .swiss-draw-print-sheet .sd-slip-grid thead th {
+        background: #efefef;
+        font-size: 8pt;
+        text-align: center;
+    }
+    .swiss-draw-print-sheet .sd-slip-grid thead th:first-child { text-align: left; }
+    .swiss-draw-print-sheet .sd-slip-grid :is(th, td):not(:first-child) { width: 9mm; text-align: center; }
+    .swiss-draw-print-sheet .sd-slip-player strong {
+        display: block;
+        font-size: 9.5pt;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+    .swiss-draw-print-sheet .sd-slip-player small { display: block; font-size: 7.5pt; color: #444; }
+    .swiss-draw-print-sheet .sd-slip-box { font-size: 11pt; }
+    .swiss-draw-print-sheet .sd-slip-foot {
+        display: grid;
+        gap: 1.5mm;
+        font-size: 7.8pt;
+        color: #222;
+    }
+    .swiss-draw-print-sheet .sd-slip-sign { padding-top: 1mm; border-top: 0.2mm dotted #888; }
+
+    /* 順位表印刷（A4縦 1枚に最大32名収まるレイアウト） */
+    .swiss-draw-print-sheet.sd-print-standings { font-size: 9.5pt; line-height: 1.25; }
+    .swiss-draw-print-sheet.sd-print-standings h1 { font-size: 17pt; margin-bottom: 1.5mm; }
+    .swiss-draw-print-sheet.sd-print-standings p { margin-bottom: 3.5mm; font-size: 9.5pt; }
+    .swiss-draw-print-sheet.sd-print-standings table { width: 100%; border-collapse: collapse; table-layout: fixed; }
+    .swiss-draw-print-sheet.sd-print-standings :is(th, td) { border: 0.25mm solid #555; padding: 0.6mm 2.2mm; text-align: left; }
+    .swiss-draw-print-sheet.sd-print-standings thead th { background: #efefef; font-size: 8.5pt; }
+    .swiss-draw-print-sheet.sd-print-standings thead tr { height: 7.5mm; }
+    .swiss-draw-print-sheet.sd-print-standings tbody tr { height: 7.2mm; break-inside: avoid; }
+    .swiss-draw-print-sheet.sd-print-standings :is(th, td):first-child { width: 13mm; text-align: center; }
+    .swiss-draw-print-sheet.sd-print-standings :is(th, td):nth-child(3) { width: 22mm; text-align: right; }
+    .swiss-draw-print-sheet.sd-print-standings :is(th, td):nth-child(4) { width: 26mm; text-align: center; }
+    .swiss-draw-print-sheet.sd-print-standings :is(th, td):nth-child(5) { width: 30mm; text-align: right; }
+    .swiss-draw-print-sheet.sd-print-standings .sd-print-num { font-variant-numeric: tabular-nums; }
+    .swiss-draw-print-sheet.sd-print-standings td span {
+        display: block;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
     }
 }

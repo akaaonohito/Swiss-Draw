@@ -39,10 +39,11 @@ final class Swiss_Draw_WP_Plugin
             'swiss-draw-storage' => 'wordpress.js',
             'swiss-draw-pairings' => 'pairings.js',
             'swiss-draw-standings' => 'standings.js',
+            'swiss-draw-timer' => 'timer.js',
             'swiss-draw-wp' => 'script.js',
         ];
         foreach ($scripts as $handle => $file) {
-            $deps = $handle === 'swiss-draw-wp' ? ['swiss-draw-storage', 'swiss-draw-pairings', 'swiss-draw-standings'] : [];
+            $deps = $handle === 'swiss-draw-wp' ? ['swiss-draw-storage', 'swiss-draw-pairings', 'swiss-draw-standings', 'swiss-draw-timer'] : [];
             wp_register_script($handle, $base_url . 'assets/' . $file, $deps, (string) filemtime(__DIR__ . '/assets/' . $file), true);
         }
     }
@@ -285,6 +286,32 @@ final class Swiss_Draw_WP_Plugin
             'completedRounds' => array_values(array_filter(array_map('absint', (array) ($state['completedRounds'] ?? [])), static function (int $round): bool {
                 return $round >= 1 && $round <= 5;
             })),
+            'timer' => $this->sanitize_timer(is_array($state['timer'] ?? null) ? $state['timer'] : []),
+        ];
+    }
+
+    private function sanitize_timer(array $timer): array
+    {
+        $min_seconds = 60;
+        $max_seconds = 180 * 60;
+        $duration = absint($timer['durationSeconds'] ?? 1500);
+        if ($duration < $min_seconds || $duration > $max_seconds) {
+            $duration = 1500;
+        }
+        $remaining = isset($timer['remainingSeconds']) && is_numeric($timer['remainingSeconds'])
+            ? max(-$max_seconds, min($max_seconds, intval($timer['remainingSeconds'])))
+            : $duration;
+        $ends_at = isset($timer['endsAt']) && is_numeric($timer['endsAt']) && (float) $timer['endsAt'] > 0
+            ? (float) $timer['endsAt']
+            : null;
+        $running = !empty($timer['running']) && $ends_at !== null;
+
+        return [
+            'durationSeconds' => $duration,
+            'remainingSeconds' => $remaining,
+            'running' => $running,
+            'endsAt' => $running ? $ends_at : null,
+            'soundEnabled' => array_key_exists('soundEnabled', $timer) ? (bool) $timer['soundEnabled'] : true,
         ];
     }
 

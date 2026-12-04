@@ -23,10 +23,14 @@ let writeTimer;
 let activeWrite;
 let pendingWrite;
 let writeError;
+let timerInterval = null;
+let timerLastRemaining = null;
+let timerOverlayOpen = false;
+let timerAudioContext = null;
 
 function emptyEvent() {
     return { participantRecords: [], matchRecords: [], completedRounds: [], currentRound: 1,
-        roundCount: null, phase: 'setup', eventName: '' };
+        roundCount: null, phase: 'setup', eventName: '', timer: defaultTimerState() };
 }
 
 function normalizeDropRound(value) {
@@ -72,7 +76,8 @@ function normalizeEvent(input = {}) {
     return {
         ...defaults, participantRecords, matchRecords, completedRounds, phase, currentRound,
         roundCount: phase === 'setup' && !input.roundCount ? null : roundCount,
-        eventName: String(input.eventName || '')
+        eventName: String(input.eventName || ''),
+        timer: normalizeTimerState(input.timer)
     };
 }
 
@@ -218,12 +223,15 @@ function applyEvent(event) {
     state = normalizeEvent(event?.state);
     viewedRound = state.currentRound;
     draft = null;
+    timerLastRemaining = getTimerRemainingSeconds(state.timer);
+    closeTimerOverlay(false);
     byId('participant-input').value = '';
     byId('event-title').value = state.eventName;
     byId('late-entry-name').value = '';
     byId('late-entry-points').value = '0';
     byId('late-entry-round').value = '';
     byId('import-file').value = '';
+    syncTimerLoop();
 }
 
 async function runExclusive(operation) {
@@ -285,6 +293,9 @@ function render() {
     renderRegistration();
     renderMatchups();
     updateStandingsTable();
+    renderTimerPanel();
+    updateTimerDisplays();
+    syncTimerLoop();
 }
 
 function renderRegistration() {
@@ -428,7 +439,8 @@ function renderMatchups() {
             <div class="sd-actions">
                 ${editable && !matches.length ? '<button type="button" class="sd-button sd-primary" data-action="generate"' + (active.length ? '' : ' disabled') + '>組み合わせを作成</button>' : ''}
                 ${editable && active.length ? '<button type="button" class="sd-button" data-action="edit-pairs">組み合わせを編集</button>' : ''}
-                ${matches.length ? '<button type="button" class="sd-button" data-action="print">A4で印刷</button>' : ''}
+                ${matches.length ? '<button type="button" class="sd-button" data-action="print">対戦表を印刷</button>' : ''}
+                ${matches.some(match => !match.is_bye) ? '<button type="button" class="sd-button" data-action="print-slips">マッチスリップを印刷</button>' : ''}
             </div>
         </div>
         ${matches.length ? matchTable(round, matches) :
@@ -652,6 +664,10 @@ function completeRound(round) {
     if (round < state.roundCount) {
         state.currentRound = round + 1;
         viewedRound = state.currentRound;
+        state.timer = resetTimerState(state.timer);
+        timerLastRemaining = state.timer.remainingSeconds;
+    } else if (state.timer.running) {
+        state.timer = pauseTimerState(state.timer);
     }
     scheduleSave(round);
     render();
@@ -665,6 +681,8 @@ function finishEvent() {
         !confirm('予定の' + state.roundCount + '回戦のうち、第' + lastCompletedRound() + '回戦までの結果で終了しますか？')) return;
     state.phase = 'finished';
     state.currentRound = lastCompletedRound();
+    if (state.timer.running) state.timer = pauseTimerState(state.timer);
+    closeTimerOverlay(false);
     scheduleSave();
     notify('イベントを終了しました。');
     switchPage('standings');
@@ -681,6 +699,8 @@ function updateStandingsTable() {
             <td><strong>${row.match_points}</strong>${row.initial_match_points ? '<small>初期 +' + row.initial_match_points + '点</small>' : ''}</td>
             <td>${row.wins}－${row.draws}－${row.losses}</td><td>${row.omw_percent}%</td></tr>`;
     }).join('') : '<tr><td colspan="5" class="sd-empty">順位データがありません。</td></tr>';
+    const printStandingsButton = byId('print-standings-btn');
+    if (printStandingsButton) printStandingsButton.disabled = !standings.length;
     byId('final-actions').hidden = state.phase !== 'finished';
 }
 
@@ -702,16 +722,190 @@ async function resetEvent(keepPlayers = false) {
     notify(keepPlayers ? '参加者を引き継ぎ、対戦履歴をリセットしました。' : 'イベントをリセットしました。');
 }
 
-function printPairings(round) {
-    const matches = roundMatches(round);
-    if (!matches.length) return;
+function ensureAudioContext() {
+    try {
+        const AudioCtx = window.AudioContext || window.webkitAudioContext;
+        if (!AudioCtx) return null;
+        if (!timerAudioContext) timerAudioContext = new AudioCtx();
+        if (timerAudioContext.state === 'suspended') timerAudioContext.resume().catch(() => {});
+        return timerAudioContext;
+    } catch {
+        return null;
+    }
+}
+
+function playTimerChime(kind) {
+    if (!state.timer?.soundEnabled) return;
+    const ctx = ensureAudioContext();
+    if (!ctx) return;
+    try {
+        const now = ctx.currentTime;
+        const notes = kind === 'overtime'
+            ? [[880, 0, 0.22], [880, 0.3, 0.22], [1174.66, 0.62, 0.55]]
+            : [[880, 0, 0.16], [659.25, 0.22, 0.28]];
+        for (const [freq, offset, duration] of notes) {
+            const osc = ctx.createOscillator();
+            const gain = ctx.createGain();
+            osc.type = 'sine';
+            osc.frequency.setValueAtTime(freq, now + offset);
+            gain.gain.setValueAtTime(0.0001, now + offset);
+            gain.gain.exponentialRampToValueAtTime(0.2, now + offset + 0.02);
+            gain.gain.exponentialRampToValueAtTime(0.0001, now + offset + duration);
+            osc.connect(gain);
+            gain.connect(ctx.destination);
+            osc.start(now + offset);
+            osc.stop(now + offset + duration + 0.02);
+        }
+    } catch {
+        // 音声再生非対応環境では無音のまま継続
+    }
+}
+
+function timerStatusLabel(phase) {
+    if (phase === 'overtime') return '時間切れ（延長中）';
+    if (phase === 'warning') return '残り5分以内';
+    if (phase === 'running') return '計測中';
+    if (phase === 'paused') return '一時停止中';
+    return '待機中';
+}
+
+function renderTimerPanel() {
+    const container = byId('round-timer');
+    if (!container) return;
+    const show = state.phase === 'active';
+    container.hidden = !show;
+    if (!show) return;
+    const timer = normalizeTimerState(state.timer);
+    const currentMinutes = Math.round(timer.durationSeconds / 60);
+    const presets = TIMER_PRESET_MINUTES.map(minutes => `
+        <button type="button" class="sd-button sd-compact sd-timer-preset ${currentMinutes === minutes ? 'sd-preset-active' : ''}"
+            data-action="timer-preset" data-minutes="${minutes}">${minutes}分</button>`).join('');
+    container.innerHTML = `
+        <div class="sd-timer-main">
+            <div class="sd-timer-readout">
+                <div class="sd-timer-meta">
+                    <strong>ラウンドタイマー</strong>
+                    <span class="sd-timer-badge" id="timer-state-badge"></span>
+                </div>
+                <div class="sd-timer-clock" id="timer-clock" role="timer" aria-live="off"></div>
+            </div>
+            <div class="sd-actions sd-timer-controls">
+                <button type="button" class="sd-button sd-primary" id="timer-toggle-btn" data-action="timer-toggle">開始</button>
+                <button type="button" class="sd-button" data-action="timer-adjust" data-delta="60">+1分</button>
+                <button type="button" class="sd-button" data-action="timer-adjust" data-delta="-60">-1分</button>
+                <button type="button" class="sd-button" data-action="timer-reset">リセット</button>
+                <button type="button" class="sd-button" id="timer-sound-btn" data-action="timer-sound" aria-pressed="${timer.soundEnabled ? 'true' : 'false'}">
+                    ${timer.soundEnabled ? '通知音 ON' : '通知音 OFF'}
+                </button>
+                <button type="button" class="sd-button" data-action="timer-fullscreen">モニター表示</button>
+            </div>
+        </div>
+        <div class="sd-timer-setup">
+            <span class="sd-timer-setup-label">制限時間</span>
+            <div class="sd-actions sd-timer-presets">${presets}</div>
+            <form class="sd-timer-custom" id="timer-custom-form">
+                <label class="sd-sr-only" for="timer-minutes-input">制限時間（分）</label>
+                <input type="number" id="timer-minutes-input" min="${MIN_TIMER_MINUTES}" max="${MAX_TIMER_MINUTES}" step="1" value="${currentMinutes}">
+                <span>分</span>
+                <button type="submit" class="sd-button sd-compact">設定</button>
+            </form>
+        </div>`;
+}
+
+function updateTimerDisplays() {
+    const timer = normalizeTimerState(state.timer);
+    const remaining = getTimerRemainingSeconds(timer);
+    const phase = getTimerPhase(timer);
+    const clock = formatTimerClock(remaining);
+    const status = timerStatusLabel(phase);
+
+    if (timer.running && timerLastRemaining !== null) {
+        if (timerLastRemaining > TIMER_WARNING_SECONDS && remaining <= TIMER_WARNING_SECONDS &&
+            timer.durationSeconds > TIMER_WARNING_SECONDS) {
+            playTimerChime('warning');
+        }
+        if (timerLastRemaining > 0 && remaining <= 0) {
+            playTimerChime('overtime');
+        }
+    }
+    timerLastRemaining = remaining;
+
+    const panel = byId('round-timer');
+    if (panel && !panel.hidden) {
+        panel.dataset.timerPhase = phase;
+        const clockEl = byId('timer-clock');
+        const badgeEl = byId('timer-state-badge');
+        const toggleBtn = byId('timer-toggle-btn');
+        if (clockEl) clockEl.textContent = clock;
+        if (badgeEl) badgeEl.textContent = status;
+        if (toggleBtn) toggleBtn.textContent = timer.running ? '一時停止' : '開始';
+    }
+
+    const headerTimer = byId('header-timer');
+    if (headerTimer) {
+        const showHeader = state.phase === 'active' && phase !== 'idle';
+        headerTimer.hidden = !showHeader;
+        if (showHeader) {
+            headerTimer.dataset.timerPhase = phase;
+            headerTimer.textContent = (phase === 'overtime' ? '時間切れ ' : '残り ') + clock;
+        }
+    }
+
+    const overlay = byId('timer-overlay');
+    if (overlay && !overlay.hidden) {
+        overlay.dataset.timerPhase = phase;
+        const caption = byId('timer-overlay-caption');
+        const overlayClock = byId('timer-overlay-clock');
+        const overlayBadge = byId('timer-overlay-badge');
+        const overlayToggle = byId('timer-overlay-toggle');
+        if (caption) caption.textContent = (eventName() ? eventName() + ' ／ ' : '') + '第' + state.currentRound + '回戦';
+        if (overlayClock) overlayClock.textContent = clock;
+        if (overlayBadge) overlayBadge.textContent = status;
+        if (overlayToggle) overlayToggle.textContent = timer.running ? '一時停止' : '開始';
+    }
+}
+
+function syncTimerLoop() {
+    if (state.timer?.running && state.phase === 'active') {
+        if (!timerInterval) {
+            timerInterval = setInterval(() => updateTimerDisplays(), 250);
+        }
+    } else if (timerInterval) {
+        clearInterval(timerInterval);
+        timerInterval = null;
+    }
+}
+
+function openTimerOverlay() {
+    const overlay = byId('timer-overlay');
+    if (!overlay || state.phase !== 'active') return;
+    timerOverlayOpen = true;
+    overlay.hidden = false;
+    updateTimerDisplays();
+    overlay.querySelector('[data-action="timer-overlay-close"]')?.focus();
+}
+
+function closeTimerOverlay(restoreFocus = true) {
+    const overlay = byId('timer-overlay');
+    if (!overlay || overlay.hidden) return;
+    timerOverlayOpen = false;
+    overlay.hidden = true;
+    if (restoreFocus) byId('round-timer')?.querySelector('[data-action="timer-fullscreen"]')?.focus();
+}
+
+function updateTimerState(nextTimer, rerenderPanel = false) {
+    state.timer = normalizeTimerState(nextTimer);
+    timerLastRemaining = getTimerRemainingSeconds(state.timer);
+    if (rerenderPanel) renderTimerPanel();
+    updateTimerDisplays();
+    syncTimerLoop();
+    scheduleSave();
+}
+
+function openPrintSheet(sheetClass, innerHtml) {
     const sheet = document.createElement('section');
-    sheet.className = 'swiss-draw-print-sheet';
-    sheet.innerHTML = `<header><h1>対戦組み合わせ表</h1><p>${eventName() ? escapeHtml(eventName()) + '　／　' : ''}第${round}回戦</p></header>
-        <table><thead><tr><th>卓</th><th>プレイヤー1</th><th>プレイヤー2</th></tr></thead><tbody>
-        ${matches.map(match => `<tr><th scope="row">${match.table_no}</th><td><span>${escapeHtml(playerName(match.player1_id))}</span></td>
-            <td><span>${match.is_bye ? '不戦（BYE）' : escapeHtml(playerName(match.player2_id))}</span></td></tr>`).join('')}
-        </tbody></table>`;
+    sheet.className = 'swiss-draw-print-sheet ' + sheetClass;
+    sheet.innerHTML = innerHtml;
     document.body.append(sheet);
     document.body.classList.add('swiss-draw-printing');
     try {
@@ -720,6 +914,86 @@ function printPairings(round) {
         document.body.classList.remove('swiss-draw-printing');
         sheet.remove();
     }
+}
+
+function printPairings(round) {
+    const matches = roundMatches(round);
+    if (!matches.length) return;
+    openPrintSheet('sd-print-pairings', `<header><h1>対戦組み合わせ表</h1><p>${eventName() ? escapeHtml(eventName()) + '　／　' : ''}第${round}回戦</p></header>
+        <table><thead><tr><th>卓</th><th>プレイヤー1</th><th>プレイヤー2</th></tr></thead><tbody>
+        ${matches.map(match => `<tr><th scope="row">${match.table_no}</th><td><span>${escapeHtml(playerName(match.player1_id))}</span></td>
+            <td><span>${match.is_bye ? '不戦（BYE）' : escapeHtml(playerName(match.player2_id))}</span></td></tr>`).join('')}
+        </tbody></table>`);
+}
+
+function printMatchSlips(round) {
+    const matches = roundMatches(round).filter(match => !match.is_bye);
+    if (!matches.length) {
+        notify('印刷対象の対戦卓がありません。', 'error');
+        return;
+    }
+    const points = pointsBefore(round);
+    const titlePrefix = eventName() ? escapeHtml(eventName()) + ' ／ ' : '';
+    const pages = [];
+    for (let index = 0; index < matches.length; index += 8) {
+        const chunk = matches.slice(index, index + 8);
+        const cards = chunk.map(match => {
+            const p1Name = escapeHtml(playerName(match.player1_id));
+            const p2Name = escapeHtml(playerName(match.player2_id));
+            const p1Points = points.get(match.player1_id) || 0;
+            const p2Points = points.get(match.player2_id) || 0;
+            return `<article class="sd-slip-card">
+                <header class="sd-slip-head">
+                    <span class="sd-slip-meta">${titlePrefix}第${round}回戦</span>
+                    <strong class="sd-slip-table">卓 ${match.table_no}</strong>
+                </header>
+                <table class="sd-slip-grid">
+                    <thead><tr><th>プレイヤー</th><th>勝</th><th>負</th><th>分</th></tr></thead>
+                    <tbody>
+                        <tr>
+                            <td class="sd-slip-player"><strong>${p1Name}</strong><small>${p1Points}点</small></td>
+                            <td class="sd-slip-box">□</td><td class="sd-slip-box">□</td><td class="sd-slip-box">□</td>
+                        </tr>
+                        <tr>
+                            <td class="sd-slip-player"><strong>${p2Name}</strong><small>${p2Points}点</small></td>
+                            <td class="sd-slip-box">□</td><td class="sd-slip-box">□</td><td class="sd-slip-box">□</td>
+                        </tr>
+                    </tbody>
+                </table>
+                <div class="sd-slip-foot">
+                    <div>□ 両者負け　　□ 次戦から棄権（名前：＿＿＿＿＿＿）</div>
+                    <div class="sd-slip-sign">確認サイン　P1：＿＿＿＿＿＿　P2：＿＿＿＿＿＿</div>
+                </div>
+            </article>`;
+        }).join('');
+        pages.push(`<div class="sd-slip-page">${cards}</div>`);
+    }
+    openPrintSheet('sd-print-slips', pages.join(''));
+}
+
+function printStandings() {
+    const standings = calculateStandings(state.participantRecords, state.matchRecords);
+    if (!standings.length) {
+        notify('印刷する順位データがありません。', 'error');
+        return;
+    }
+    const title = state.phase === 'finished' ? '最終順位表' : '途中順位表';
+    const progress = state.phase === 'finished'
+        ? '全' + state.completedRounds.length + '回戦 集計'
+        : (state.completedRounds.length ? '第' + state.completedRounds.at(-1) + '回戦完了時点' : '第' + state.currentRound + '回戦 進行中');
+    const meta = [eventName(), progress, standings.length + '名'].filter(Boolean).map(escapeHtml).join('　／　');
+    const rows = standings.map((row, index) => `<tr>
+        <th scope="row">${index + 1}</th>
+        <td><span>${escapeHtml(row.player_name)}${row.drop_round === null ? '' : '（' + escapeHtml(dropLabel(row.drop_round)) + '）'}</span></td>
+        <td class="sd-print-num"><strong>${row.match_points}</strong>${row.initial_match_points ? ' <small>(+' + row.initial_match_points + ')</small>' : ''}</td>
+        <td class="sd-print-num">${row.wins}－${row.draws}－${row.losses}</td>
+        <td class="sd-print-num">${row.omw_percent}%</td>
+    </tr>`).join('');
+    openPrintSheet('sd-print-standings', `<header><h1>${title}</h1><p>${meta}</p></header>
+        <table>
+            <thead><tr><th>順位</th><th>参加者名</th><th>勝ち点</th><th>勝・分・負</th><th>対戦相手の勝率</th></tr></thead>
+            <tbody>${rows}</tbody>
+        </table>`);
 }
 
 app.addEventListener('click', event => {
@@ -793,6 +1067,33 @@ app.addEventListener('click', event => {
             break;
         case 'drop-player': toggleWithdrawal(round, id); break;
         case 'print': printPairings(round); break;
+        case 'print-slips': printMatchSlips(round); break;
+        case 'print-standings': printStandings(); break;
+        case 'timer-toggle':
+            ensureAudioContext();
+            updateTimerState(state.timer.running ? pauseTimerState(state.timer) : startTimerState(state.timer));
+            break;
+        case 'timer-reset':
+            if (state.timer.running && !confirm('計測中のタイマーをリセットしますか？')) break;
+            updateTimerState(resetTimerState(state.timer));
+            break;
+        case 'timer-preset':
+            if (state.timer.running && !confirm('計測中のタイマーを変更してリセットしますか？')) break;
+            updateTimerState(resetTimerState(state.timer, clampTimerMinutes(button.dataset.minutes) * 60), true);
+            break;
+        case 'timer-adjust':
+            updateTimerState(adjustTimerState(state.timer, Number(button.dataset.delta)));
+            break;
+        case 'timer-sound':
+            ensureAudioContext();
+            updateTimerState({ ...state.timer, soundEnabled: !state.timer.soundEnabled }, true);
+            break;
+        case 'timer-fullscreen':
+            openTimerOverlay();
+            break;
+        case 'timer-overlay-close':
+            closeTimerOverlay();
+            break;
         case 'complete': completeRound(round); break;
         case 'finish': finishEvent(); break;
         case 'import': byId('import-file').click(); break;
@@ -833,7 +1134,17 @@ app.addEventListener('submit', event => {
                 notify('途中参加者を登録しました。対戦組み合わせの編集で追加してください。');
             }
         }
+    } else if (form.id === 'timer-custom-form' && state.phase === 'active') {
+        if (state.timer.running && !confirm('計測中のタイマーを変更してリセットしますか？')) return;
+        const minutesInput = byId('timer-minutes-input');
+        const minutes = clampTimerMinutes(minutesInput?.value);
+        updateTimerState(resetTimerState(state.timer, minutes * 60), true);
+        notify('制限時間を' + minutes + '分に設定しました。');
     }
+});
+
+document.addEventListener('keydown', event => {
+    if (event.key === 'Escape' && timerOverlayOpen) closeTimerOverlay();
 });
 
 byId('participant-input').addEventListener('keydown', event => {

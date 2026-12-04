@@ -9,6 +9,7 @@
     <script src="js/script.js" defer></script>
     <script src="swiss-draw-wp/assets/pairings.js" defer></script>
     <script src="swiss-draw-wp/assets/standings.js" defer></script>
+    <script src="swiss-draw-wp/assets/timer.js" defer></script>
     <script src="swiss-draw-wp/assets/script.js" defer></script>
 </head>
 <body>
@@ -21,6 +22,7 @@
                     <div><strong>スイスドロー</strong><small id="event-caption">イベント運営</small></div>
                 </div>
                 <div class="sd-save">
+                    <button type="button" class="sd-header-timer" id="header-timer" data-nav-action="matchups" hidden></button>
                     <span id="save-status" role="status"></span>
                     <button type="button" class="sd-button sd-compact" id="retry-save" data-action="retry-save" hidden>保存を再試行</button>
                 </div>
@@ -130,14 +132,20 @@
                     <h1 tabindex="-1">対戦組み合わせ</h1>
                     <p>組み合わせを作成し、すべての結果を入力してからラウンドを完了します。</p>
                 </div>
+                <div id="round-timer" class="sd-card sd-timer-card" aria-label="ラウンドタイマー" hidden></div>
                 <div id="round-tabs" class="sd-round-tabs" role="group" aria-label="表示するラウンド"></div>
                 <div id="round-panel" class="sd-card" aria-label="ラウンドの対戦表"></div>
             </section>
 
             <section id="standings" data-view hidden>
-                <div class="sd-page-header">
-                    <h1 id="standings-title" tabindex="-1">順位表</h1>
-                    <p id="standings-description"></p>
+                <div class="sd-page-header sd-page-header-row">
+                    <div>
+                        <h1 id="standings-title" tabindex="-1">順位表</h1>
+                        <p id="standings-description"></p>
+                    </div>
+                    <div class="sd-actions">
+                        <button type="button" class="sd-button" id="print-standings-btn" data-action="print-standings" disabled>順位表を印刷</button>
+                    </div>
                 </div>
                 <div class="sd-card">
                     <div class="sd-table-wrap">
@@ -152,6 +160,20 @@
                     <button type="button" class="sd-button sd-danger" data-action="reset-event">イベントをリセット</button>
                 </div>
             </section>
+        </div>
+    </div>
+    <div id="timer-overlay" class="sd-timer-overlay" role="dialog" aria-modal="true" aria-label="ラウンドタイマー モニター表示" hidden>
+        <div class="sd-timer-overlay-inner">
+            <div class="sd-timer-overlay-caption" id="timer-overlay-caption"></div>
+            <div class="sd-timer-overlay-badge" id="timer-overlay-badge"></div>
+            <div class="sd-timer-overlay-clock" id="timer-overlay-clock"></div>
+            <div class="sd-actions sd-timer-overlay-actions">
+                <button type="button" class="sd-button sd-primary" id="timer-overlay-toggle" data-action="timer-toggle">開始</button>
+                <button type="button" class="sd-button" data-action="timer-adjust" data-delta="60">+1分</button>
+                <button type="button" class="sd-button" data-action="timer-adjust" data-delta="-60">-1分</button>
+                <button type="button" class="sd-button" data-action="timer-reset">リセット</button>
+                <button type="button" class="sd-button" data-action="timer-overlay-close">閉じる</button>
+            </div>
         </div>
     </div>
 </div>
