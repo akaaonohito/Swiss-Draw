@@ -17,7 +17,7 @@ player_id,player_name,start_round,drop_round,initial_match_points
 - `player_id`: 参加者ID (例: `P001`)
 - `player_name`: 参加者名
 - `start_round`: 参加開始ラウンド (通常参加は `1`)
-- `drop_round`: 途中ドロップしたラウンド (未ドロップは空欄)
+- `drop_round`: 棄権前の最後の参加ラウンド (第1回戦前の棄権は `0`、棄権していない場合は空欄)
 - `initial_match_points`: 途中参加時などに最初から持たせる勝ち点
 
 例:
@@ -42,8 +42,8 @@ round,table_no,player1_id,player2_id,result,player1_forfeit,player2_forfeit,is_b
 - `player1_id`: プレイヤー1 ID
 - `player2_id`: プレイヤー2 ID (`BYE` の場合は空欄可)
 - `result`: `win1` / `win2` / `draw` / `double_loss`
-- `player1_forfeit`: プレイヤー1棄権 (`true/false`)
-- `player2_forfeit`: プレイヤー2棄権 (`true/false`)
+- `player1_forfeit`: プレイヤー1がこの対戦を棄権 (`true/false`)
+- `player2_forfeit`: プレイヤー2がこの対戦を棄権 (`true/false`)
 - `is_bye`: BYE 戦か (`true/false`)
 - `pairing_warning`: `rematch` / `repeat_bye` / 空欄
 

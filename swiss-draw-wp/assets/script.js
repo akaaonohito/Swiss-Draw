@@ -1,1722 +1,898 @@
-// ========== Data Model ==========
-const OMW_FLOOR = 0.33;
+'use strict';
+
 const MAX_PARTICIPANTS = 32;
 const MAX_ROUNDS = 5;
+const OMW_FLOOR = 0.33;
+const MATCH_RESULT_VALUES = ['win1', 'win2', 'draw', 'double_loss'];
+const BYE_RESULT_VALUES = ['win1', 'draw', 'double_loss'];
 
-let participants = []; // legacy UI list (names)
-let participantRecords = []; // { player_id, player_name, start_round, drop_round, initial_match_points }
-let lateEntries = [];
-let matchRecords = []; // { round, table_no, player1_id, player2_id, result, player1_forfeit, player2_forfeit, is_bye }
+const app = document.querySelector('.swiss-draw-app');
+const storage = window.SwissDrawStorage;
+const byId = id => app.querySelector('#' + id);
+const escapeHtml = value => String(value ?? '').replace(/[&<>"']/g, char =>
+    ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
 
-// ========== DOM ==========
-const registerBtn = document.getElementById('register-btn');
-const resetBtn = document.getElementById('reset-btn');
-const startBtn = document.getElementById('start-btn');
-const participantInput = document.getElementById('participant-input');
-const participantList = document.getElementById('participant-list');
-const participantCount = document.getElementById('participant-count');
+let state = emptyEvent();
+let activeEvent = null;
+let events = [];
+let page = storage.multiple ? 'events' : 'registration';
+let viewedRound = 1;
+let draft = null;
+let busy = false;
+let writeTimer;
+let activeWrite;
+let pendingWrite;
+let writeError;
 
-const addLateEntryBtn = document.getElementById('add-late-entry-btn');
-const lateEntryNameInput = document.getElementById('late-entry-name');
-const lateEntryRoundInput = document.getElementById('late-entry-round');
-const lateEntryPointsInput = document.getElementById('late-entry-points');
-const lateEntryList = document.getElementById('late-entry-list');
+function emptyEvent() {
+    return { participantRecords: [], matchRecords: [], completedRounds: [], currentRound: 1,
+        roundCount: null, phase: 'setup', eventName: '' };
+}
 
-const generateMatchupsBtn = document.getElementById('generate-matchups-btn');
-const quickEditMatchupsBtn = document.getElementById('edit-matchups-btn');
-const editRoundSelect = document.getElementById('edit-round-select');
-const saveEditsBtn = document.getElementById('save-edits-btn');
-const cancelEditsBtn = document.getElementById('cancel-edits-btn');
-const editMatchTable = document.getElementById('edit-match-table');
-
-const standingsBody = document.getElementById('standings-body');
-const roundTabsContainer = document.getElementById('round-tabs');
-const eventNameInput = document.getElementById('event-name-input');
-const createEventBtn = document.getElementById('create-event-btn');
-const eventList = document.getElementById('event-list');
-const activeEventName = document.getElementById('active-event-name');
-const saveStatus = document.getElementById('save-status');
-const resetPairingsBtn = document.getElementById('reset-pairings-btn');
-const deleteEventBtn = document.getElementById('delete-event-btn');
-
-const REST_ROOT = (window.SwissDrawWP?.restUrl || '').replace(/\/$/, '');
-const REST_NONCE = window.SwissDrawWP?.nonce || '';
-let eventSummaries = [];
-let activeEventId = '';
-let activeEventLabel = '';
-let saveTimer = null;
-
-// ========== Utilities ==========
 function normalizeDropRound(value) {
-    if (value === '' || value == null) {
-        return null;
-    }
     const round = Number(value);
-    return Number.isFinite(round) ? round : null;
+    return value == null || value === '' || !Number.isInteger(round) ? null : round;
 }
 
-function formatDropRoundLabel(dropRound) {
-    return dropRound > 0 ? `R${dropRound}後` : 'R1前';
-}
-
-function nextPlayerId() {
-    const used = new Set(participantRecords.map(p => p.player_id));
-    let n = 1;
-    while (used.has(`P${String(n).padStart(3, '0')}`)) {
-        n += 1;
-    }
-    return `P${String(n).padStart(3, '0')}`;
-}
-
-function buildAppState() {
+function normalizeEvent(input = {}) {
+    const defaults = emptyEvent();
+    const lateEntries = Array.isArray(input.lateEntries) ? input.lateEntries : [];
+    const records = Array.isArray(input.participantRecords) && input.participantRecords.length
+        ? input.participantRecords
+        : (Array.isArray(input.participants) ? input.participants.map((name, index) => ({
+            player_id: 'P' + String(index + 1).padStart(3, '0'),
+            player_name: typeof name === 'string' ? name : name?.player_name || name?.name,
+            start_round: lateEntries.find(entry => entry?.name === name)?.round || 1,
+            initial_match_points: lateEntries.find(entry => entry?.name === name)?.initial_match_points || 0
+        })) : []);
+    const participantRecords = records.filter(player => player?.player_id && player.player_name).map(player => ({
+        player_id: String(player.player_id),
+        player_name: String(player.player_name),
+        start_round: Number(player.start_round) || 1,
+        drop_round: normalizeDropRound(player.drop_round) ?? '',
+        initial_match_points: Number(player.initial_match_points) || 0
+    }));
+    const matches = Array.isArray(input.matchRecords) ? input.matchRecords : (Array.isArray(input.matches) ? input.matches : []);
+    const matchRecords = matches.filter(match => match && typeof match === 'object').map(match => ({
+        ...match,
+        round: Number(match.round),
+        table_no: Number(match.table_no),
+        player1_id: String(match.player1_id ?? ''),
+        player2_id: String(match.player2_id ?? ''),
+        is_bye: !match.player2_id
+    }));
+    const completed = Array.isArray(input.completedRounds) ? input.completedRounds : [];
+    const completedRounds = [...new Set(completed.map(Number))]
+        .filter(round => Number.isInteger(round) && round >= 1 && round <= MAX_ROUNDS)
+        .sort((first, second) => first - second);
+    const phase = ['setup', 'active', 'finished'].includes(input.phase) ? input.phase
+        : (matchRecords.length || completedRounds.length ? 'active' : 'setup');
+    const roundCount = Math.max(1, Math.min(MAX_ROUNDS, Math.trunc(Number(input.roundCount)) || MAX_ROUNDS));
+    const currentRound = Math.max(1, Math.min(roundCount, Math.trunc(Number(input.currentRound)) || 1));
     return {
-        participants: [...participants],
-        participantRecords: participantRecords.map(record => ({ ...record })),
-        lateEntries: lateEntries.map(entry => ({ ...entry })),
-        matchRecords: matchRecords.map(match => ({ ...match })),
-        currentRound,
-        completedRounds: Array.from(completedRounds)
+        ...defaults, participantRecords, matchRecords, completedRounds, phase, currentRound,
+        roundCount: phase === 'setup' && !input.roundCount ? null : roundCount,
+        eventName: String(input.eventName || '')
     };
 }
 
-function buildEmptyState() {
+function eventSnapshot() {
     return {
-        participants: [],
-        participantRecords: [],
-        lateEntries: [],
-        matchRecords: [],
-        currentRound: 1,
-        completedRounds: []
+        ...state,
+        participants: state.participantRecords.map(player => player.player_name),
+        lateEntries: state.participantRecords.filter(player => player.start_round > 1).map(player => ({
+            name: player.player_name, round: player.start_round, initial_match_points: player.initial_match_points
+        }))
     };
 }
 
-async function apiRequest(path, options = {}) {
-    if (!REST_ROOT) {
-        throw new Error('WordPress REST API の設定が見つかりません');
-    }
-
-    const response = await fetch(`${REST_ROOT}${path}`, {
-        ...options,
-        headers: {
-            'Content-Type': 'application/json',
-            'X-WP-Nonce': REST_NONCE,
-            ...(options.headers || {})
-        }
-    });
-
-    const text = await response.text();
-    const data = text ? JSON.parse(text) : {};
-
-    if (!response.ok) {
-        throw new Error(data.message || '通信に失敗しました');
-    }
-
-    return data;
+function eventName() {
+    return storage.multiple ? activeEvent?.name || '' : state.eventName;
 }
 
-function setSaveStatus(text, type = '') {
-    if (!saveStatus) {
-        return;
-    }
-    saveStatus.textContent = text;
-    saveStatus.className = `save-status ${type}`.trim();
+function playerName(id) {
+    return state.participantRecords.find(player => player.player_id === id)?.player_name || id;
 }
 
-function setActiveEventMeta(id, name) {
-    activeEventId = id || '';
-    activeEventLabel = name || '';
-    if (activeEventName) {
-        activeEventName.textContent = activeEventLabel || '未選択';
-    }
-    if (resetPairingsBtn) {
-        resetPairingsBtn.disabled = !activeEventId;
-    }
-    if (deleteEventBtn) {
-        deleteEventBtn.disabled = !activeEventId;
-    }
-    renderEventList();
+function activePlayers(round) {
+    return state.participantRecords.filter(player => player.start_round <= round &&
+        (player.drop_round === '' || player.drop_round >= round));
 }
 
-function renderEventList() {
-    if (!eventList) {
-        return;
-    }
-
-    if (eventSummaries.length === 0) {
-        eventList.innerHTML = '<p class="empty-message">イベントを作成してください</p>';
-        return;
-    }
-
-    eventList.innerHTML = eventSummaries.map(event => {
-        const active = event.id === activeEventId ? ' active' : '';
-        const updated = event.updatedAt ? event.updatedAt.replace('T', ' ') : '-';
-        return `
-            <button type="button" class="event-item${active}" data-event-id="${event.id}">
-                <span class="event-item-name">${event.name}</span>
-                <span class="event-item-meta">${event.participantCount || 0}人 / R${event.currentRound || 1} / 更新: ${updated}</span>
-            </button>
-        `;
-    }).join('');
-
-    eventList.querySelectorAll('.event-item').forEach(button => {
-        button.addEventListener('click', () => selectEvent(button.getAttribute('data-event-id')));
-    });
+function roundMatches(round) {
+    return state.matchRecords.filter(match => match.round === round)
+        .sort((first, second) => first.table_no - second.table_no);
 }
 
-async function loadEventSummaries() {
-    const data = await apiRequest('/events');
-    eventSummaries = data.events || [];
-    renderEventList();
+function hasResult(match) {
+    return (match.is_bye ? BYE_RESULT_VALUES : MATCH_RESULT_VALUES).includes(match.result);
 }
 
-async function selectEvent(eventId) {
-    if (!eventId) {
-        return;
-    }
-
-    try {
-        setSaveStatus('読み込み中', 'saving');
-        const event = await apiRequest(`/events/${eventId}`);
-        applyAppState(event.state || buildEmptyState());
-        setActiveEventMeta(event.id, event.name);
-        refreshUiFromState();
-        switchToRound(currentRound);
-        setSaveStatus('保存済み', 'saved');
-    } catch (err) {
-        alert(`イベントの読み込みに失敗しました: ${err.message}`);
-        setSaveStatus('エラー', 'error');
-    }
+function isCompleted(round) {
+    return state.completedRounds.includes(round);
 }
 
-function applyAppState(state = {}) {
-    participants = Array.isArray(state.participants)
-        ? state.participants.map(name => String(name))
-        : [];
-    participantRecords = Array.isArray(state.participantRecords)
-        ? state.participantRecords.map(record => ({ ...record }))
-        : [];
-    lateEntries = Array.isArray(state.lateEntries)
-        ? state.lateEntries.map(entry => ({ ...entry }))
-        : [];
-    matchRecords = Array.isArray(state.matchRecords)
-        ? state.matchRecords.map(match => ({ ...match }))
-        : [];
-    currentRound = Math.max(1, Math.min(MAX_ROUNDS, Number(state.currentRound) || 1));
-    completedRounds.clear();
-    if (Array.isArray(state.completedRounds)) {
-        state.completedRounds.forEach(round => {
-            const normalized = Number(round);
-            if (normalized >= 1 && normalized <= MAX_ROUNDS) {
-                completedRounds.add(normalized);
+function canChangePairings(round) {
+    return state.phase === 'active' && round === state.currentRound && !isCompleted(round) &&
+        !state.matchRecords.some(match => match.round > round);
+}
+
+function canFinish() {
+    return state.phase === 'active' && state.completedRounds.length > 0 &&
+        (isCompleted(state.currentRound) || !roundMatches(state.currentRound).length);
+}
+
+function suggestedRoundCount() {
+    return Math.min(MAX_ROUNDS, Math.max(1, Math.ceil(Math.log2(activePlayers(1).length || 1)),
+        ...state.participantRecords.map(player => player.start_round)));
+}
+
+function lastCompletedRound() {
+    return state.completedRounds.at(-1) || 0;
+}
+
+function matchContains(match, id) {
+    return match.player1_id === id || match.player2_id === id;
+}
+
+function dropLabel(round) {
+    return round === 0 ? '第1回戦前に棄権' : '第' + round + '回戦後に棄権';
+}
+
+function switchPage(nextPage, focus = true) {
+    if (storage.multiple && !activeEvent && nextPage !== 'events') return;
+    page = nextPage;
+    draft = null;
+    if (page === 'matchups') viewedRound = state.currentRound;
+    render();
+    if (focus) byId(page).querySelector('h1').focus();
+}
+
+function notify(message = '', kind = '') {
+    const notice = byId('notice');
+    notice.textContent = message;
+    notice.dataset.kind = kind;
+    notice.hidden = !message;
+}
+
+function setSaveStatus(message, error = false) {
+    byId('save-status').textContent = message;
+    byId('retry-save').hidden = !error;
+    byId('retry-save').textContent = writeError?.status === 409 ? '最新データを読み込む' : '保存を再試行';
+}
+
+function scheduleSave(snapshot) {
+    const previousSnapshots = pendingWrite?.snapshots || new Set();
+    if (snapshot) previousSnapshots.add(snapshot);
+    pendingWrite = { id: activeEvent?.id, state: structuredClone(eventSnapshot()), snapshots: previousSnapshots };
+    setSaveStatus('保存中');
+    clearTimeout(writeTimer);
+    writeTimer = setTimeout(() => flushWrites().catch(() => {}), storage.multiple ? 225 : 0);
+}
+
+async function flushWrites() {
+    clearTimeout(writeTimer);
+    if (activeWrite) return activeWrite;
+    activeWrite = (async () => {
+        while (pendingWrite) {
+            const write = pendingWrite;
+            pendingWrite = null;
+            try {
+                const event = await storage.save(write.id, write.state, { snapshots: write.snapshots });
+                updateEventSummary(event);
+                writeError = null;
+                setSaveStatus('保存済み');
+                renderEvents();
+            } catch (error) {
+                for (const round of write.snapshots) pendingWrite?.snapshots.add(round);
+                pendingWrite ||= write;
+                writeError = error;
+                setSaveStatus(error.message, true);
+                throw error;
             }
-        });
-    }
-
-    if (participantRecords.length > 0) {
-        participantRecords = participantRecords.map(record => ({
-            ...record,
-            drop_round: normalizeDropRound(record.drop_round) ?? '',
-            initial_match_points: Number(record.initial_match_points || 0)
-        }));
-        participants = participantRecords.map(p => p.player_name);
-        lateEntries = participantRecords
-            .filter(p => Number(p.start_round) > 1)
-            .map(p => ({
-                name: p.player_name,
-                round: Number(p.start_round),
-                initial_match_points: Number(p.initial_match_points || 0)
-            }));
-    }
-}
-
-function refreshUiFromState() {
-    if (editRoundSelect) {
-        editRoundSelect.value = String(currentRound);
-    }
-    updateParticipantList();
-    updateLateEntryList();
-    renderRound1Table();
-    updateStandingsTable();
-    renderEditMatchTable(currentRound);
-    startBtn.disabled = participants.length < 3;
-}
-
-function resetAppState() {
-    participants = [];
-    participantRecords = [];
-    lateEntries = [];
-    matchRecords = [];
-    currentRound = 1;
-    completedRounds.clear();
-    participantInput.value = '';
-    lateEntryNameInput.value = '';
-    lateEntryRoundInput.value = '1';
-    lateEntryPointsInput.value = '0';
-    refreshUiFromState();
-}
-
-function saveAppState() {
-    if (!activeEventId) {
-        return;
-    }
-    setSaveStatus('保存中', 'saving');
-    window.clearTimeout(saveTimer);
-    saveTimer = window.setTimeout(saveCurrentEventNow, 350);
-}
-
-function saveRoundSnapshot(round) {
-    saveAppState();
-}
-
-async function saveCurrentEventNow() {
-    if (!activeEventId) {
-        return;
-    }
-
-    try {
-        const event = await apiRequest(`/events/${activeEventId}`, {
-            method: 'PUT',
-            body: JSON.stringify({
-                name: activeEventLabel,
-                state: buildAppState()
-            })
-        });
-        const index = eventSummaries.findIndex(item => item.id === event.id);
-        const summary = {
-            id: event.id,
-            name: event.name,
-            createdAt: event.createdAt,
-            updatedAt: event.updatedAt,
-            participantCount: event.state?.participantRecords?.length || 0,
-            currentRound: event.state?.currentRound || 1
-        };
-        if (index >= 0) {
-            eventSummaries[index] = summary;
         }
-        renderEventList();
-        setSaveStatus('保存済み', 'saved');
-    } catch (err) {
-        console.warn('自動保存に失敗しました', err);
-        setSaveStatus('保存失敗', 'error');
+    })();
+    try {
+        await activeWrite;
+    } finally {
+        activeWrite = null;
     }
 }
 
-function clearStoredHistory() {
-    saveAppState();
-}
-
-function syncParticipantsFromRecords() {
-    participants = participantRecords.map(p => p.player_name);
-
-    lateEntries = participantRecords
-        .filter(p => Number(p.start_round) > 1)
-        .map(p => ({
-            name: p.player_name,
-            round: Number(p.start_round),
-            initial_match_points: Number(p.initial_match_points || 0)
-        }));
-
-    updateParticipantList();
-    updateLateEntryList();
-    renderRound1Table();
-    updateStandingsTable();
-
-    startBtn.disabled = participants.length < 3;
-}
-
-function ensureParticipantRecord(name, startRound = 1, initialMatchPoints = 0) {
-    const existing = participantRecords.find(p => p.player_name === name);
-    if (existing) {
-        existing.start_round = Number(existing.start_round || 1);
-        existing.initial_match_points = Number(existing.initial_match_points || 0);
-        return existing;
-    }
-
-    const record = {
-        player_id: nextPlayerId(),
-        player_name: name,
-        start_round: startRound,
-        drop_round: '',
-        initial_match_points: Number(initialMatchPoints || 0)
+function updateEventSummary(event) {
+    if (!storage.multiple || !event) return;
+    const savedState = normalizeEvent(event.state);
+    const summary = {
+        ...event,
+        participantCount: savedState.participantRecords.length,
+        currentRound: savedState.currentRound,
+        roundCount: savedState.roundCount,
+        phase: savedState.phase
     };
-    participantRecords.push(record);
-    return record;
+    events = [summary, ...events.filter(item => item.id !== event.id)];
+    if (activeEvent?.id === event.id) activeEvent = summary;
 }
 
-function calculateStandings(records, matches) {
-    const statsMap = new Map();
-    const validResults = new Set(['win1', 'win2', 'draw', 'double_loss']);
-
-    records.forEach(p => {
-        statsMap.set(p.player_id, {
-            player_id: p.player_id,
-            player_name: p.player_name,
-            drop_round: normalizeDropRound(p.drop_round),
-            wins: 0,
-            draws: 0,
-            losses: 0,
-            match_points: Number(p.initial_match_points || 0),
-            initial_match_points: Number(p.initial_match_points || 0),
-            opponents: []
-        });
-    });
-
-    matches.forEach(match => {
-        if (!validResults.has(match.result)) {
-            return;
-        }
-
-        const p1 = statsMap.get(match.player1_id);
-        const p2 = match.player2_id ? statsMap.get(match.player2_id) : null;
-
-        if (!p1) {
-            return;
-        }
-
-        if (match.is_bye || !p2) {
-            // BYEは相手計算に含めない。通常は1勝扱い。
-            if (match.result === 'win1') {
-                p1.wins += 1;
-                p1.match_points += 3;
-            } else if (match.result === 'draw') {
-                p1.draws += 1;
-                p1.match_points += 1;
-            } else if (match.result === 'double_loss') {
-                p1.losses += 1;
-            } else {
-                p1.losses += 1;
-            }
-            return;
-        }
-
-        if (match.result === 'win1') {
-            p1.wins += 1;
-            p1.match_points += 3;
-            p2.losses += 1;
-        } else if (match.result === 'win2') {
-            p2.wins += 1;
-            p2.match_points += 3;
-            p1.losses += 1;
-        } else if (match.result === 'draw') {
-            p1.draws += 1;
-            p2.draws += 1;
-            p1.match_points += 1;
-            p2.match_points += 1;
-        } else if (match.result === 'double_loss') {
-            p1.losses += 1;
-            p2.losses += 1;
-        }
-
-        p1.opponents.push(match.player2_id);
-        p2.opponents.push(match.player1_id);
-    });
-
-    const mwpMap = new Map();
-    statsMap.forEach((s, id) => {
-        const totalMatches = s.wins + s.draws + s.losses;
-        const rawMwp = totalMatches > 0 ? ((s.wins * 3) + s.draws) / (totalMatches * 3) : 0;
-        mwpMap.set(id, Math.max(OMW_FLOOR, rawMwp));
-    });
-
-    const standings = [];
-    statsMap.forEach(s => {
-        const omw = s.opponents.length > 0
-            ? s.opponents.reduce((sum, oppId) => sum + (mwpMap.get(oppId) ?? OMW_FLOOR), 0) / s.opponents.length
-            : OMW_FLOOR;
-
-        standings.push({
-            player_id: s.player_id,
-            player_name: s.player_name,
-            drop_round: s.drop_round,
-            wins: s.wins,
-            draws: s.draws,
-            losses: s.losses,
-            match_points: s.match_points,
-            initial_match_points: s.initial_match_points,
-            omw_percent: (omw * 100).toFixed(2)
-        });
-    });
-
-    standings.sort((a, b) => {
-        if (b.match_points !== a.match_points) {
-            return b.match_points - a.match_points;
-        }
-        return Number(b.omw_percent) - Number(a.omw_percent);
-    });
-
-    return standings;
+function applyEvent(event) {
+    activeEvent = event;
+    state = normalizeEvent(event?.state);
+    viewedRound = state.currentRound;
+    draft = null;
+    byId('participant-input').value = '';
+    byId('event-title').value = state.eventName;
+    byId('late-entry-name').value = '';
+    byId('late-entry-points').value = '0';
+    byId('late-entry-round').value = '';
+    byId('import-file').value = '';
 }
 
-function updateStandingsTable() {
-    if (!standingsBody) {
-        return;
-    }
-
-    const standings = calculateStandings(participantRecords, matchRecords);
-
-    if (standings.length === 0) {
-        standingsBody.innerHTML = `
-            <tr>
-                <td colspan="7" class="empty-message">順位データがありません</td>
-            </tr>
-        `;
-        return;
-    }
-
-    standingsBody.innerHTML = standings.map((row, index) => {
-        const matchSummary = `${row.wins}/${row.draws}/${row.losses}`;
-        const adjustmentLabel = row.initial_match_points > 0 ? ` <span class="standings-adjustment">初期+${row.initial_match_points}pt</span>` : '';
-        const dropLabel = row.drop_round !== null && row.drop_round !== undefined
-            ? ` <span class="standings-adjustment">棄権: ${formatDropRoundLabel(row.drop_round)}</span>`
-            : '';
-        return `
-            <tr>
-                <td>${index + 1}</td>
-                <td>${row.player_name}${adjustmentLabel}${dropLabel}</td>
-                <td>${row.match_points}</td>
-                <td>${matchSummary}</td>
-                <td>${row.omw_percent}%</td>
-                <td>-</td>
-                <td>-</td>
-            </tr>
-        `;
-    }).join('');
-}
-
-// ========== Page Navigation ==========
-document.querySelectorAll('.nav-link').forEach(link => {
-    link.addEventListener('click', (e) => {
-        e.preventDefault();
-        const pageId = link.getAttribute('data-page');
-        switchPage(pageId);
-    });
-});
-
-function switchPage(pageId) {
-    document.querySelectorAll('.page').forEach(page => {
-        page.classList.remove('active');
-    });
-
-    document.querySelectorAll('.nav-link').forEach(link => {
-        link.classList.remove('active');
-    });
-
-    const targetPage = document.getElementById(pageId);
-    if (targetPage) {
-        targetPage.classList.add('active');
-    }
-
-    const navLink = document.querySelector(`[data-page="${pageId}"]`);
-    if (navLink) {
-        navLink.classList.add('active');
+async function runExclusive(operation) {
+    if (busy) return;
+    busy = true;
+    byId('workspace').inert = true;
+    app.setAttribute('aria-busy', 'true');
+    notify();
+    try {
+        await operation();
+    } catch (error) {
+        if (error.status === 409) {
+            writeError = error;
+            setSaveStatus(error.message, true);
+        }
+        notify(error.message, 'error');
+    } finally {
+        busy = false;
+        byId('workspace').inert = false;
+        app.removeAttribute('aria-busy');
+        render();
+        if (page !== 'events') byId(page).querySelector('h1').focus();
     }
 }
 
-if (createEventBtn) {
-    createEventBtn.addEventListener('click', async () => {
-        const name = eventNameInput.value.trim();
-        if (!name) {
-            alert('イベント名を入力してください');
-            return;
-        }
-
-        try {
-            const event = await apiRequest('/events', {
-                method: 'POST',
-                body: JSON.stringify({
-                    name,
-                    state: buildEmptyState()
-                })
-            });
-            eventNameInput.value = '';
-            await loadEventSummaries();
-            await selectEvent(event.id);
-            switchPage('registration');
-        } catch (err) {
-            alert(`イベント作成に失敗しました: ${err.message}`);
-        }
-    });
+async function openEvent(id) {
+    await flushWrites();
+    const event = await storage.get(id);
+    updateEventSummary(event);
+    applyEvent(event);
+    setSaveStatus('保存済み');
+    switchPage(state.phase === 'finished' ? 'standings' : state.phase === 'active' ? 'matchups' : 'registration', false);
 }
 
-if (deleteEventBtn) {
-    deleteEventBtn.addEventListener('click', async () => {
-        if (!activeEventId) {
-            return;
-        }
-        if (!confirm(`「${activeEventLabel}」を削除します。元に戻せません。よろしいですか？`)) {
-            return;
-        }
-
-        try {
-            await apiRequest(`/events/${activeEventId}`, { method: 'DELETE' });
-            setActiveEventMeta('', '');
-            applyAppState(buildEmptyState());
-            refreshUiFromState();
-            await loadEventSummaries();
-            setSaveStatus('未選択');
-            switchPage('events');
-        } catch (err) {
-            alert(`イベント削除に失敗しました: ${err.message}`);
-        }
-    });
+function renderEvents() {
+    if (!storage.multiple) return;
+    byId('event-list').innerHTML = events.length ? events.map(event => {
+        const status = event.phase === 'finished' ? '終了' : event.phase === 'active' ? '第' + event.currentRound + '回戦' : '準備中';
+        return `<button type="button" class="sd-event" data-action="open-event" data-id="${escapeHtml(event.id)}">
+            <strong>${escapeHtml(event.name)}</strong><span>${event.participantCount}人 ・ ${status}</span>
+        </button>`;
+    }).join('') : '<p class="sd-empty">イベントを作成すると、ここに表示されます。</p>';
+    byId('event-actions').hidden = !activeEvent;
+    byId('selected-event').textContent = activeEvent?.name || '';
 }
 
-if (resetPairingsBtn) {
-    resetPairingsBtn.addEventListener('click', () => {
-        if (!activeEventId) {
-            return;
-        }
-        if (!confirm('参加者を残したまま、対戦情報・結果・ラウンド進行をリセットします。よろしいですか？')) {
-            return;
-        }
-
-        participantRecords = participantRecords.map(record => ({
-            ...record,
-            start_round: 1,
-            drop_round: '',
-            initial_match_points: 0
-        }));
-        matchRecords = [];
-        completedRounds.clear();
-        currentRound = 1;
-        syncParticipantsFromRecords();
-        renderEditMatchTable(currentRound);
-        saveAppState();
-        switchPage('registration');
-        alert('参加者を引き継いで対戦情報をリセットしました。参加者の追加・削除後に再開できます。');
+function render() {
+    app.querySelectorAll('[data-view]').forEach(section => { section.hidden = section.id !== page; });
+    app.querySelectorAll('[data-nav]').forEach(button => {
+        const selected = button.dataset.nav === page;
+        button.hidden = button.dataset.nav === 'events' && !storage.multiple;
+        button.disabled = storage.multiple && !activeEvent && button.dataset.nav !== 'events';
+        if (selected) button.setAttribute('aria-current', 'page');
+        else button.removeAttribute('aria-current');
     });
+    byId('event-caption').textContent = eventName() || (storage.multiple ? 'イベント未選択' : 'イベント運営');
+    byId('file-actions').hidden = storage.multiple;
+    renderEvents();
+    renderRegistration();
+    renderMatchups();
+    updateStandingsTable();
 }
 
-// ========== Tab Management ==========
-document.querySelectorAll('.tab-button').forEach(button => {
-    button.addEventListener('click', () => {
-        const round = Number(button.getAttribute('data-round'));
-        if (!isRoundUnlocked(round)) {
-            alert(`ラウンド${round}はまだ開放されていません`);
-            return;
-        }
+function renderRegistration() {
+    const setup = state.phase === 'setup';
+    const count = state.participantRecords.length;
+    byId('registration-controls').hidden = !setup;
+    byId('event-title-field').hidden = storage.multiple;
+    byId('registration-progress').hidden = setup;
+    byId('registration-progress').textContent = state.phase === 'finished'
+        ? 'イベントは終了しました。最終結果は順位表で確認できます。'
+        : 'イベント進行中です。棄権は対戦組み合わせ画面から登録できます。';
+    byId('go-to-current').hidden = setup;
+    byId('go-to-current').querySelector('button').textContent = state.phase === 'finished' ? '最終順位を見る' : '対戦組み合わせへ';
+    byId('participant-count').textContent = count + ' / ' + MAX_PARTICIPANTS + '人';
+    byId('start-btn').disabled = activePlayers(1).length < 2;
+    byId('register-btn').disabled = count >= MAX_PARTICIPANTS;
+    const countSelect = byId('round-count');
+    countSelect.options[0].textContent = '自動（' + suggestedRoundCount() + '回戦）';
+    countSelect.value = state.roundCount || '';
+    byId('participant-list').innerHTML = count ? state.participantRecords.map(player => {
+        const removable = state.phase !== 'finished' && !state.matchRecords.some(match => matchContains(match, player.player_id));
+        const labels = [];
+        if (player.start_round > 1) labels.push('第' + player.start_round + '回戦から参加');
+        if (player.initial_match_points) labels.push('初期 ' + player.initial_match_points + '点');
+        if (player.drop_round !== '') labels.push(dropLabel(player.drop_round));
+        return `<li><span><strong>${escapeHtml(player.player_name)}</strong>${labels.length ? '<small>' + labels.join(' ・ ') + '</small>' : ''}</span>
+            ${removable ? `<button type="button" class="sd-button sd-compact" data-action="remove-player" data-id="${escapeHtml(player.player_id)}"
+                aria-label="${escapeHtml(player.player_name)}を登録から削除">削除</button>` : ''}</li>`;
+    }).join('') : '<li class="sd-empty">登録済みの参加者がここに表示されます。</li>';
 
-        const container = button.closest('.tabs-container');
-
-        if (!container) {
-            return;
-        }
-
-        container.querySelectorAll('.tab-button').forEach(btn => {
-            btn.classList.remove('active');
-        });
-
-        container.querySelectorAll('.tab-pane').forEach(pane => {
-            pane.classList.remove('active');
-        });
-
-        button.classList.add('active');
-
-        const pane = container.querySelector(`.tab-pane[data-round="${round}"]`);
-        if (pane) {
-            pane.classList.add('active');
-        }
-    });
-});
-
-let currentRound = 1;
-const completedRounds = new Set();
-
-function shuffleArray(array) {
-    const arr = [...array];
-    for (let i = arr.length - 1; i > 0; i -= 1) {
-        const j = Math.floor(Math.random() * (i + 1));
-        [arr[i], arr[j]] = [arr[j], arr[i]];
+    const startingRound = state.phase === 'active' ? state.currentRound + Number(isCompleted(state.currentRound)) : 1;
+    const roundInput = byId('late-entry-round');
+    roundInput.min = startingRound;
+    roundInput.max = state.roundCount || MAX_ROUNDS;
+    if (!roundInput.value || Number(roundInput.value) < startingRound || Number(roundInput.value) > Number(roundInput.max)) {
+        roundInput.value = startingRound;
     }
-    return arr;
+    byId('late-entry').hidden = state.phase === 'finished' || startingRound > Number(roundInput.max);
+    byId('add-late-entry-btn').disabled = count >= MAX_PARTICIPANTS;
+    byId('export-btn').disabled = !count;
+    byId('registration-reset').hidden = state.phase === 'finished' || (!count && !eventName());
 }
 
-function getRoundMatches(round) {
-    return matchRecords
-        .filter(match => Number(match.round) === Number(round))
-        .sort((a, b) => Number(a.table_no) - Number(b.table_no));
-}
-
-function hasPlayerMatchRecords(playerId) {
-    return matchRecords.some(match => match.player1_id === playerId || match.player2_id === playerId);
-}
-
-function hasPlayerMatchInRound(playerId, round) {
-    return getRoundMatches(round).some(match => match.player1_id === playerId || match.player2_id === playerId);
-}
-
-function getLastCompletedRound() {
-    return completedRounds.size > 0 ? Math.max(...completedRounds) : 0;
-}
-
-function getActivePlayersForRound(round) {
-    return participantRecords.filter(p => {
-        const startRound = Number(p.start_round || 1);
-        const dropRound = normalizeDropRound(p.drop_round);
-        const started = startRound <= round;
-        const notDropped = dropRound === null || round <= dropRound;
-        return started && notDropped;
-    });
-}
-
-function getMatchPointsBeforeRound(round) {
-    const points = new Map(participantRecords.map(p => [p.player_id, Number(p.initial_match_points || 0)]));
-
-    matchRecords.forEach(match => {
-        if (Number(match.round) >= round) {
-            return;
-        }
-        if (!['win1', 'win2', 'draw', 'double_loss'].includes(match.result)) {
-            return;
-        }
-
-        if (match.result === 'win1') {
-            points.set(match.player1_id, (points.get(match.player1_id) ?? 0) + 3);
-        } else if (match.result === 'win2') {
-            points.set(match.player2_id, (points.get(match.player2_id) ?? 0) + 3);
-        } else if (match.result === 'draw') {
-            points.set(match.player1_id, (points.get(match.player1_id) ?? 0) + 1);
-            if (match.player2_id) {
-                points.set(match.player2_id, (points.get(match.player2_id) ?? 0) + 1);
-            }
-        }
-    });
-
-    return points;
-}
-
-function pairKey(a, b) {
-    return [a, b].sort().join('__');
-}
-
-function analyzePriorRounds(round, baseMatches) {
-    const playedPairs = new Set();
-    const byePlayers = new Set();
-
-    baseMatches.forEach(match => {
-        if (Number(match.round) >= round) {
-            return;
-        }
-        if (match.is_bye) {
-            byePlayers.add(match.player1_id);
-            return;
-        }
-        if (match.player1_id && match.player2_id) {
-            playedPairs.add(pairKey(match.player1_id, match.player2_id));
-        }
-    });
-
-    return { playedPairs, byePlayers };
-}
-
-function annotateRoundWarnings(round, candidateMatches, baseMatches) {
-    const { playedPairs, byePlayers } = analyzePriorRounds(round, baseMatches);
-
-    return candidateMatches.map(match => {
-        let warning = '';
-        if (match.is_bye && byePlayers.has(match.player1_id)) {
-            warning = 'repeat_bye';
-        } else if (!match.is_bye && playedPairs.has(pairKey(match.player1_id, match.player2_id))) {
-            warning = 'rematch';
-        }
-
-        return { ...match, pairing_warning: warning };
-    });
-}
-
-function chooseByePlayer(players, pointsMap, byePlayers) {
-    const sorted = [...players].sort((a, b) => {
-        const diff = (pointsMap.get(a.player_id) ?? 0) - (pointsMap.get(b.player_id) ?? 0);
-        if (diff !== 0) {
-            return diff;
-        }
-        return Math.random() - 0.5;
-    });
-
-    return sorted.find(p => !byePlayers.has(p.player_id)) || sorted[0];
-}
-
-function generateSwissPairings(round) {
-    const activePlayers = getActivePlayersForRound(round);
-    if (activePlayers.length < 2) {
-        return [];
-    }
-
-    const baseMatches = matchRecords.filter(match => Number(match.round) !== round);
-    const pointsMap = getMatchPointsBeforeRound(round);
-    const { playedPairs, byePlayers } = analyzePriorRounds(round, baseMatches);
-
-    let workingPlayers = shuffleArray(activePlayers).sort((a, b) => {
-        return (pointsMap.get(b.player_id) ?? 0) - (pointsMap.get(a.player_id) ?? 0);
-    });
-
-    const generated = [];
-    let tableNo = 1;
-    let byeMatch = null;
-
-    if (workingPlayers.length % 2 === 1) {
-        const byePlayer = chooseByePlayer(workingPlayers, pointsMap, byePlayers);
-        workingPlayers = workingPlayers.filter(p => p.player_id !== byePlayer.player_id);
-        byeMatch = {
-            round,
-            table_no: 0,
-            player1_id: byePlayer.player_id,
-            player2_id: '',
-            result: 'win1',
-            player1_forfeit: false,
-            player2_forfeit: false,
-            is_bye: true
-        };
-    }
-
-    while (workingPlayers.length > 1) {
-        const player1 = workingPlayers.shift();
-        const p1Points = pointsMap.get(player1.player_id) ?? 0;
-
-        const candidates = workingPlayers.map(player2 => {
-            const p2Points = pointsMap.get(player2.player_id) ?? 0;
-            const rematch = playedPairs.has(pairKey(player1.player_id, player2.player_id));
-            return {
-                player2,
-                rematch,
-                pointDiff: Math.abs(p1Points - p2Points)
-            };
-        });
-
-        candidates.sort((a, b) => {
-            if (a.rematch !== b.rematch) {
-                return a.rematch ? 1 : -1;
-            }
-            if (a.pointDiff !== b.pointDiff) {
-                return a.pointDiff - b.pointDiff;
-            }
-            return Math.random() - 0.5;
-        });
-
-        const chosen = candidates[0];
-        const player2 = chosen.player2;
-        workingPlayers = workingPlayers.filter(p => p.player_id !== player2.player_id);
-
-        generated.push({
-            round,
-            table_no: tableNo,
-            player1_id: player1.player_id,
-            player2_id: player2.player_id,
-            result: '',
-            player1_forfeit: false,
-            player2_forfeit: false,
-            is_bye: false,
-            pairing_warning: chosen.rematch ? 'rematch' : ''
-        });
-        tableNo += 1;
-    }
-
-    if (byeMatch) {
-        byeMatch.table_no = tableNo;
-        generated.push(byeMatch);
-    }
-
-    return annotateRoundWarnings(round, generated, baseMatches);
-}
-
-function replaceRoundMatches(round, newMatches) {
-    matchRecords = [
-        ...matchRecords.filter(match => Number(match.round) !== Number(round)),
-        ...newMatches
-    ];
-}
-
-function hasLaterRoundMatches(round) {
-    return matchRecords.some(match => Number(match.round) > Number(round));
-}
-
-function saveRoundResult(round, tableNo, result) {
-    const target = matchRecords.find(
-        match => Number(match.round) === Number(round) && Number(match.table_no) === Number(tableNo)
-    );
-    if (!target) {
+function addPlayers(names, startRound = 1, points = 0) {
+    const uniqueNames = [...new Set(names)].filter(name => name &&
+        !state.participantRecords.some(player => player.player_name === name));
+    const accepted = uniqueNames.slice(0, MAX_PARTICIPANTS - state.participantRecords.length);
+    if (!accepted.length) {
+        notify('未登録の名前を入力してください。参加者は最大32人です。', 'error');
         return false;
     }
-
-    if (target.result === result) {
-        return true;
+    const usedIds = new Set(state.participantRecords.map(player => player.player_id.toLowerCase()));
+    for (const name of accepted) {
+        let number = 1;
+        const formatId = value => 'p' + String(value).padStart(3, '0');
+        while (usedIds.has(formatId(number))) number += 1;
+        const id = formatId(number);
+        usedIds.add(id);
+        state.participantRecords.push({ player_id: id, player_name: name, start_round: startRound,
+            drop_round: '', initial_match_points: points });
     }
-
-    if (completedRounds.has(round)) {
-        if (!result) {
-            alert('完了済みラウンドの結果を未入力には戻せません');
-            return false;
-        }
-
-        const laterRoundNotice = hasLaterRoundMatches(round)
-            ? '\n\n作成済みの後続ラウンド組み合わせは自動変更されません。必要に応じて「組み合わせ編集」で実態に合わせてください。'
-            : '';
-        const ok = confirm(`ラウンド${round}は完了済みです。結果を修正すると順位表と以降ラウンドの表示ポイントが再計算されます。${laterRoundNotice}\n\nこの結果を修正しますか？`);
-        if (!ok) {
-            return false;
-        }
-    }
-
-    target.result = result;
-    updateStandingsTable();
-    renderAllRoundPanes();
-    saveAppState();
+    const omitted = names.length - accepted.length;
+    notify(accepted.length + '人を登録しました。' + (omitted ? ' 重複または定員超過の' + omitted + '件を除きました。' : ''));
+    render();
+    scheduleSave();
     return true;
 }
 
-function isRoundUnlocked(round) {
-    if (round <= 1) {
-        return true;
-    }
-    if (completedRounds.has(round - 1)) {
-        return true;
-    }
-    if (currentRound >= round) {
-        return true;
-    }
-    return getRoundMatches(round).length > 0;
+function removePlayer(id) {
+    const record = state.participantRecords.find(player => player.player_id === id);
+    if (!record || state.phase === 'finished' || state.matchRecords.some(match => matchContains(match, id))) return;
+    state.participantRecords = state.participantRecords.filter(player => player.player_id !== id);
+    render();
+    scheduleSave();
+    notify(record.player_name + 'の登録を削除しました。');
 }
 
-function isRoundComplete(round) {
-    const matches = getRoundMatches(round);
-    if (matches.length === 0) {
-        return false;
+function startEvent() {
+    if (state.phase !== 'setup' || activePlayers(1).length < 2) return;
+    if (byId('participant-input').value.trim()) {
+        notify('入力した参加者を先に登録してください。', 'error');
+        byId('participant-input').focus();
+        return;
     }
-    return matches.every(match => ['win1', 'win2', 'draw', 'double_loss'].includes(match.result));
+    const roundCount = state.roundCount || suggestedRoundCount();
+    if (state.participantRecords.some(player => player.start_round > roundCount)) {
+        notify('途中参加者の開始ラウンドまで含めて、予定ラウンド数を設定してください。', 'error');
+        return;
+    }
+    state.roundCount = roundCount;
+    state.phase = 'active';
+    scheduleSave();
+    switchPage('matchups');
 }
 
-function getRoundStatus(round) {
-    if (completedRounds.has(round)) {
-        return { className: 'completed', label: '完了' };
-    }
-    if (!isRoundUnlocked(round)) {
-        return { className: 'locked', label: '未開放' };
-    }
-    if (round === currentRound) {
-        return { className: 'pending', label: '進行中' };
-    }
-    return { className: 'pending', label: '準備中' };
+function pointsBefore(round) {
+    return new Map(calculateStandings(state.participantRecords, state.matchRecords.filter(match => match.round < round))
+        .map(player => [player.player_id, player.match_points]));
 }
 
-function switchToRound(round) {
-    const targetRound = Math.max(1, Math.min(MAX_ROUNDS, Number(round)));
-    const tab = document.querySelector(`#round-tabs .tab-button[data-round="${targetRound}"]`);
-    if (tab) {
-        tab.click();
-    }
+function suggestedPairs(round, previousPairs = []) {
+    const history = pairingHistory(round, state.matchRecords);
+    return planSwissPairings(activePlayers(round).map(player => player.player_id), pointsBefore(round), history, previousPairs);
 }
 
-function renderRoundPane(round) {
-    const roundPane = document.querySelector(`#matchups .tab-pane[data-round="${round}"]`);
-    if (!roundPane) {
+function unassignedPlayers(round, matches) {
+    return activePlayers(round).filter(player => !matches.some(match => matchContains(match, player.player_id)));
+}
+
+function renderMatchups() {
+    const round = viewedRound;
+    const tabs = byId('round-tabs');
+    const panel = byId('round-panel');
+    if (state.phase === 'setup') {
+        tabs.innerHTML = '';
+        panel.innerHTML = '<div class="sd-empty">参加者を2人以上登録してイベントを開始すると、組み合わせを作成できます。<br><button type="button" class="sd-button" data-nav-action="registration">参加者登録へ</button></div>';
         return;
     }
 
-    const status = getRoundStatus(round);
-    const matches = getRoundMatches(round);
-    const pointsMap = getMatchPointsBeforeRound(round);
-    const correctionNotice = completedRounds.has(round)
-        ? '<p class="round-correction-note">完了済みラウンドです。結果は修正できますが、作成済みの後続ラウンド組み合わせは自動変更されません。</p>'
-        : '';
+    tabs.innerHTML = Array.from({ length: state.roundCount }, (_, index) => {
+        const tab = index + 1;
+        const enabled = tab <= state.currentRound && (state.phase !== 'finished' || isCompleted(tab) || roundMatches(tab).length);
+        return `<button type="button" data-action="view-round" data-round="${tab}"
+            ${enabled ? '' : 'disabled'} ${tab === round ? 'aria-current="true"' : ''}>第${tab}回戦</button>`;
+    }).join('');
 
-    if (!isRoundUnlocked(round)) {
-        roundPane.innerHTML = `
-            <div class="round-info">
-                <h3>ラウンド ${round}</h3>
-                <p class="round-status">ステータス: <span class="status-badge ${status.className}">${status.label}</span></p>
+    const matches = roundMatches(round);
+    const completed = isCompleted(round);
+    const editable = canChangePairings(round);
+    const missingResults = matches.filter(match => !hasResult(match)).length;
+    const active = activePlayers(round);
+    const missingPlayers = unassignedPlayers(round, matches);
+    const description = completed ? '完了' : matches.length ? '結果入力 ' + (matches.length - missingResults) + ' / ' + matches.length + '卓' : '組み合わせ未作成';
+    if (draft?.round === round) {
+        renderDraft(panel);
+        return;
+    }
+    panel.innerHTML = `
+        <div class="sd-round-header">
+            <div><h2>第${round}回戦</h2><p>${description} ・ ${active.length}人</p></div>
+            <div class="sd-actions">
+                ${editable && !matches.length ? '<button type="button" class="sd-button sd-primary" data-action="generate"' + (active.length ? '' : ' disabled') + '>組み合わせを作成</button>' : ''}
+                ${editable && active.length ? '<button type="button" class="sd-button" data-action="edit-pairs">組み合わせを編集</button>' : ''}
+                ${matches.length ? '<button type="button" class="sd-button" data-action="print">A4で印刷</button>' : ''}
             </div>
-            <p class="empty-message">ラウンド${round - 1}が完了すると開放されます</p>
-        `;
-        return;
-    }
-
-    const rowsHtml = matches.length === 0
-        ? `
-            <tr>
-                <td colspan="7" class="empty-message">「自動組み合わせ生成」を押してラウンド${round}を作成してください</td>
-            </tr>
-        `
-        : matches.map(match => {
-            const p1 = participantRecords.find(p => p.player_id === match.player1_id);
-            const p2 = participantRecords.find(p => p.player_id === match.player2_id);
-            const p1Name = p1 ? p1.player_name : '-';
-            const p2Name = match.is_bye ? 'BYE' : (p2 ? p2.player_name : '-');
-            const p1Points = p1 ? (pointsMap.get(p1.player_id) ?? 0) : 0;
-            const p2Points = p2 ? (pointsMap.get(p2.player_id) ?? 0) : 0;
-            const p1Label = p1
-                ? `<span class="player-name">${p1Name}</span><span class="player-points">${p1Points}pt</span>`
-                : p1Name;
-            const p2Label = match.is_bye
-                ? p2Name
-                : (p2
-                    ? `<span class="player-name">${p2Name}</span><span class="player-points">${p2Points}pt</span>`
-                    : p2Name);
-            const hasResult = ['win1', 'win2', 'draw', 'double_loss'].includes(match.result);
-            const resultStateClass = hasResult ? 'result-entered' : 'result-pending';
-            const warningClass = match.pairing_warning === 'rematch'
-                ? 'warning-rematch'
-                : (match.pairing_warning === 'repeat_bye' ? 'warning-repeat-bye' : '');
-            const warningLabel = match.pairing_warning === 'rematch'
-                ? '<span class="pairing-warning">再戦警告</span>'
-                : (match.pairing_warning === 'repeat_bye' ? '<span class="pairing-warning">BYE重複警告</span>' : '');
-
-            return `
-                <tr data-table-no="${match.table_no}" class="${[warningClass, resultStateClass].filter(Boolean).join(' ')}">
-                    <td>${match.table_no}</td>
-                    <td class="player-cell">${p1Label}</td>
-                    <td class="forfeit-cell">-</td>
-                    <td class="score-cell">${match.is_bye ? getByeResultLabel(match.result) : '-'}</td>
-                    <td class="player-cell">${p2Label}</td>
-                    <td class="forfeit-cell">-</td>
-                    <td class="result-cell">
-                        ${buildResultSelectHtml(round, match)}
-                        ${warningLabel}
-                    </td>
-                </tr>
-            `;
-        }).join('');
-
-    roundPane.innerHTML = `
-        <div class="round-info">
-            <h3>ラウンド ${round}</h3>
-            <p class="round-status">ステータス: <span class="status-badge ${status.className}">${status.label}</span></p>
         </div>
-        ${correctionNotice}
+        ${matches.length ? matchTable(round, matches) :
+          '<p class="sd-empty">' + (active.length ? '組み合わせを作成して、対戦を始めてください。' : 'このラウンドの参加者がいません。') + '</p>'}
+        ${editable && matches.length && missingPlayers.length ? '<p class="sd-warning">組み合わせ未設定の参加者がいます。「組み合わせを編集」から割り当ててください。<br>' + missingPlayers.map(player => escapeHtml(player.player_name)).join('、') + '</p>' : ''}
+        ${editable ? withdrawals(round, matches) : ''}
+        <div class="sd-round-footer sd-actions">
+            ${editable && matches.length ? '<button type="button" class="sd-button sd-primary" data-action="complete"' +
+                (missingResults || missingPlayers.length ? ' disabled' : '') + '>第' + round + '回戦を完了</button>' : ''}
+            ${canFinish() && viewedRound === state.currentRound ? '<button type="button" class="sd-button ' +
+                (state.currentRound === state.roundCount && completed || !active.length ? 'sd-primary' : '') +
+                '" data-action="finish">イベントを終了して順位表へ</button>' : ''}
+            ${state.phase === 'finished' ? '<button type="button" class="sd-button sd-primary" data-nav-action="standings">最終順位を見る</button>' : ''}
+        </div>`;
+}
 
-        <div class="match-table-wrapper">
-            <table class="match-table">
-                <thead>
-                    <tr>
-                        <th>試合</th>
-                        <th>プレイヤー1</th>
-                        <th>棄権</th>
-                        <th>スコア</th>
-                        <th>プレイヤー2</th>
-                        <th>棄権</th>
-                        <th>結果入力</th>
-                    </tr>
-                </thead>
-                <tbody>
-                    ${rowsHtml}
-                </tbody>
-            </table>
-        </div>
+function matchTable(round, matches) {
+    const points = pointsBefore(round);
+    const history = pairingHistory(round, state.matchRecords);
+    const profile = id => `<strong>${escapeHtml(playerName(id))}</strong><small>${points.get(id) || 0}点</small>`;
+    return `<div class="sd-table-wrap"><table class="sd-table sd-matches"><thead><tr>
+        <th scope="col">卓</th><th scope="col">プレイヤー1</th><th scope="col">プレイヤー2</th><th scope="col">対戦結果</th>
+        </tr></thead><tbody>${matches.map(match => {
+        const warning = pairingWarning(match.player1_id, match.player2_id, history);
+        const entered = hasResult(match);
+        const forfeited = match.player1_forfeit || match.player2_forfeit;
+        const options = match.is_bye ? [['win1', '不戦勝'], ['draw', '不戦分'], ['double_loss', '不戦敗']]
+            : [['win1', playerName(match.player1_id) + 'の勝ち'], ['win2', playerName(match.player2_id) + 'の勝ち'],
+                ['draw', '引き分け'], ['double_loss', '両者負け']];
+        options.unshift(['', '結果を選択']);
+        return `<tr class="${entered ? 'sd-result-entered' : 'sd-result-pending'}">
+            <th scope="row">${match.table_no}</th>
+            <td>${profile(match.player1_id)}${match.player1_forfeit ? '<small class="sd-warn-text">この試合を棄権</small>' : ''}</td>
+            <td>${match.is_bye ? '<span class="sd-muted">不戦（BYE）</span>' : profile(match.player2_id)}${match.player2_forfeit ? '<small class="sd-warn-text">この試合を棄権</small>' : ''}</td>
+            <td><select class="sd-result" data-result="${match.table_no}" aria-label="${match.table_no}卓の対戦結果"
+                ${forfeited && !isCompleted(round) ? 'disabled' : ''}>
+                ${options.map(([value, label]) => `<option value="${value}" ${match.result === value ? 'selected' : ''}
+                    ${!value && isCompleted(round) ? 'disabled' : ''}>${escapeHtml(label)}</option>`).join('')}
+                </select>
+                ${warning ? '<small class="sd-warn-text">' + (warning === 'rematch' ? '再戦' : '2回目以降の不戦') + '</small>' : ''}
+            </td></tr>`;
+    }).join('')}</tbody></table></div>`;
+}
 
-        <div class="round-actions">
-            <button class="btn btn-secondary round-edit-btn" data-round="${round}">ラウンドを編集</button>
-            <button class="btn btn-success round-complete-btn" data-round="${round}" ${completedRounds.has(round) ? 'disabled' : ''}>このラウンドを完了</button>
-        </div>
-    `;
-
-    roundPane.querySelectorAll('.result-select').forEach(select => {
-        select.addEventListener('change', () => {
-            const selectedRound = Number(select.getAttribute('data-round'));
-            const tableNo = Number(select.getAttribute('data-table-no'));
-            const previousValue = select.getAttribute('data-current-result') || '';
-            const saved = saveRoundResult(selectedRound, tableNo, select.value);
-            if (!saved) {
-                select.value = previousValue;
-                return;
-            }
-            select.setAttribute('data-current-result', select.value);
-            const hasResult = ['win1', 'win2', 'draw', 'double_loss'].includes(select.value);
-            select.classList.toggle('result-entered', hasResult);
-            select.classList.toggle('result-pending', !hasResult);
-            const row = select.closest('tr');
-            row?.classList.toggle('result-entered', hasResult);
-            row?.classList.toggle('result-pending', !hasResult);
-        });
+function planMatches(round, pairs, existing = []) {
+    const history = pairingHistory(round, state.matchRecords);
+    const previous = new Map(existing.map(match => [pairKey(match.player1_id, match.player2_id), match]));
+    const forfeits = new Set(existing.flatMap(match => [
+        match.player1_forfeit ? match.player1_id : '', match.player2_forfeit ? match.player2_id : ''
+    ]).filter(Boolean));
+    return pairs.map(([first, second], index) => {
+        const old = previous.get(pairKey(first, second));
+        let result = old?.result ?? (second ? '' : 'win1');
+        if (old && old.player1_id !== first) {
+            if (result === 'win1') result = 'win2';
+            else if (result === 'win2') result = 'win1';
+        }
+        const match = { round, table_no: index + 1, player1_id: first, player2_id: second, is_bye: !second,
+            result, player1_forfeit: forfeits.has(first), player2_forfeit: forfeits.has(second),
+            pairing_warning: pairingWarning(first, second, history) };
+        if (match.player1_forfeit || match.player2_forfeit) updateForfeitResult(match);
+        return match;
     });
-
-    const completeBtn = roundPane.querySelector('.round-complete-btn');
-    if (completeBtn) {
-        completeBtn.addEventListener('click', () => completeRound(round));
-    }
-
-    const editBtn = roundPane.querySelector('.round-edit-btn');
-    if (editBtn) {
-        editBtn.addEventListener('click', () => {
-            switchPage('edit-matchups');
-            editRoundSelect.value = String(round);
-            renderEditMatchTable(round);
-        });
-    }
 }
 
-function renderAllRoundPanes() {
-    for (let round = 1; round <= MAX_ROUNDS; round += 1) {
-        renderRoundPane(round);
-    }
+function savePairings(round, pairs, existing = []) {
+    const matches = planMatches(round, pairs, existing);
+    const repeats = matches.filter(match => match.pairing_warning === 'rematch').length;
+    const removedResults = existing.filter(match => !match.is_bye && hasResult(match) && !matches.some(next =>
+        pairKey(next.player1_id, next.player2_id) === pairKey(match.player1_id, match.player2_id))).length;
+    const messages = [];
+    if (repeats) messages.push('再戦なしでは全員を割り当てられないため、' + repeats + '卓が再戦になります。');
+    if (removedResults) messages.push('対戦相手が変わる' + removedResults + '卓の入力済み結果がクリアされます。');
+    if (messages.length && !confirm(messages.join('\n') + '\nこの組み合わせを保存しますか？')) return;
 
-    if (roundTabsContainer) {
-        roundTabsContainer.querySelectorAll('.tab-button').forEach(btn => {
-            const round = Number(btn.getAttribute('data-round'));
-            btn.classList.toggle('locked-tab', !isRoundUnlocked(round));
-        });
-    }
+    state.matchRecords = [...state.matchRecords.filter(match => match.round !== round), ...matches];
+    draft = null;
+    render();
+    scheduleSave();
+    notify('第' + round + '回戦の組み合わせを保存しました。');
 }
 
-function renderRound1Table() {
-    renderAllRoundPanes();
+function beginDraft(round, automatic = false) {
+    const matches = roundMatches(round);
+    const active = activePlayers(round).map(player => player.player_id);
+    const assigned = matches.flatMap(match => [match.player1_id, match.player2_id]).filter(Boolean);
+    const sameRoster = assigned.length === active.length && new Set(assigned).size === active.length &&
+        active.every(id => assigned.includes(id)) && matches.length === Math.ceil(active.length / 2);
+    const previousPairs = matches.map(match => [match.player1_id, match.player2_id]);
+    const plan = suggestedPairs(round, automatic ? [] : previousPairs);
+    const history = pairingHistory(round, state.matchRecords);
+    draft = {
+        round,
+        minRepeats: plan.filter(([first, second]) => pairingWarning(first, second, history) === 'rematch').length,
+        pairs: !automatic && sameRoster ? previousPairs : plan
+    };
+    renderMatchups();
+    byId('round-panel').querySelector('select')?.focus();
 }
 
-function buildResultSelectHtml(round, match) {
-    const currentResult = match.result || '';
-    const hasResult = ['win1', 'win2', 'draw', 'double_loss'].includes(currentResult);
-    const resultStateClass = hasResult ? 'result-entered' : 'result-pending';
-
-    if (match.is_bye) {
-        return `
-            <select class="result-select ${resultStateClass}" data-round="${round}" data-table-no="${match.table_no}" data-current-result="${currentResult}">
-                <option value="win1" ${match.result === 'win1' ? 'selected' : ''}>不戦勝</option>
-                <option value="draw" ${match.result === 'draw' ? 'selected' : ''}>不戦分</option>
-                <option value="double_loss" ${match.result === 'double_loss' ? 'selected' : ''}>不戦敗</option>
-            </select>
-        `;
-    }
-
-    return `
-        <select class="result-select ${resultStateClass}" data-round="${round}" data-table-no="${match.table_no}" data-current-result="${currentResult}">
-            <option value="">未入力</option>
-            <option value="win1" ${match.result === 'win1' ? 'selected' : ''}>プレイヤー1勝利</option>
-            <option value="win2" ${match.result === 'win2' ? 'selected' : ''}>プレイヤー2勝利</option>
-            <option value="draw" ${match.result === 'draw' ? 'selected' : ''}>引き分け</option>
-            <option value="double_loss" ${match.result === 'double_loss' ? 'selected' : ''}>両者負け</option>
-        </select>
-    `;
+function renderDraft(panel) {
+    const { round, pairs, minRepeats } = draft;
+    const history = pairingHistory(round, state.matchRecords);
+    const repeats = pairs.filter(([first, second]) => pairingWarning(first, second, history) === 'rematch').length;
+    const players = activePlayers(round);
+    const selector = (row, seat, id) => id ? `<select data-seat="${row}-${seat}" aria-label="${row + 1}卓 プレイヤー${seat + 1}">
+        ${players.map(player => `<option value="${escapeHtml(player.player_id)}" ${id === player.player_id ? 'selected' : ''}>${escapeHtml(player.player_name)}</option>`).join('')}
+        </select>` : '不戦（BYE）';
+    const rows = pairs.map(([first, second], row) => {
+        const warning = pairingWarning(first, second, history);
+        return `<tr><th scope="row">${row + 1}</th><td>${selector(row, 0, first)}</td><td>${selector(row, 1, second)}</td>
+            <td>${warning === 'rematch' ? '再戦' : warning === 'repeat_bye' ? '2回目以降の不戦' : ''}</td></tr>`;
+    }).join('');
+    panel.innerHTML = `<div class="sd-round-header"><div><h2>第${round}回戦の組み合わせを編集</h2>
+        <p>別の選手を選ぶと、2人の席が入れ替わります。</p></div></div>
+        <div class="sd-table-wrap"><table class="sd-table sd-edit-table"><thead><tr><th scope="col">卓</th>
+        <th scope="col">プレイヤー1</th><th scope="col">プレイヤー2</th><th scope="col">確認</th></tr></thead>
+        <tbody>${rows}</tbody></table></div>
+        ${repeats ? `<p class="sd-warning">${repeats > minRepeats ? '再戦を' + (minRepeats ? minRepeats + '卓まで減らせます' : '避けられます') +
+            '。入れ替えるか「自動案を使う」を選んでください。' : '再戦のある卓を確認してから保存してください。'}</p>` : ''}
+        <div class="sd-actions sd-round-footer">
+            <button type="button" class="sd-button sd-primary" data-action="save-pairs" ${repeats > minRepeats ? 'disabled' : ''}>組み合わせを保存</button>
+            <button type="button" class="sd-button" data-action="suggest-pairs">自動案を使う</button>
+            <button type="button" class="sd-button" data-action="cancel-pairs">キャンセル</button>
+        </div>`;
 }
 
-function getByeResultLabel(result) {
-    if (result === 'draw') {
-        return '不戦分';
-    }
-    if (result === 'double_loss') {
-        return '不戦敗';
-    }
-    return '不戦勝';
+function swapSeats(select) {
+    const seat = select.dataset.seat;
+    const [row, column] = seat.split('-').map(Number);
+    const pair = draft.pairs[row];
+    const other = draft.pairs.find(item => item.includes(select.value));
+    const otherSeat = other.indexOf(select.value);
+    [pair[column], other[otherSeat]] = [other[otherSeat], pair[column]];
+    renderMatchups();
+    byId('round-panel').querySelector('[data-seat="' + seat + '"]').focus();
 }
 
-function generateRoundMatchups(round) {
-    if (getActivePlayersForRound(round).length < 2) {
-        alert('組み合わせ生成には2人以上の参加者が必要です');
+function withdrawals(round, matches) {
+    const available = state.participantRecords.filter(player => player.start_round <= round);
+    if (!available.length) return '';
+    const rows = available.map(player => {
+        const match = matches.find(row => matchContains(row, player.player_id));
+        const detail = player.drop_round !== '' ? dropLabel(player.drop_round)
+            : !match ? 'この回戦から欠場' : hasResult(match) && !match.is_bye &&
+                !match.player1_forfeit && !match.player2_forfeit ? '対戦結果を確定済み' : match.table_no + '卓';
+        return `<li><span><strong>${escapeHtml(player.player_name)}</strong><small>${detail}</small></span>
+            <button type="button" class="sd-button sd-compact" data-action="drop-player" data-id="${escapeHtml(player.player_id)}"
+                aria-label="${escapeHtml(player.player_name)}の${player.drop_round === '' ? '棄権を登録' : '棄権を取り消す'}">
+                ${player.drop_round === '' ? '棄権する' : '棄権を取り消す'}</button></li>`;
+    }).join('');
+    return `<details class="sd-withdrawals"><summary>途中棄権・復帰</summary>
+        <p>結果未入力の対戦と自動で付いた不戦勝は、棄権した選手の負けになります。対戦相手がいる試合の入力済み結果は保持します。</p>
+        <ul class="sd-roster">${rows}</ul></details>`;
+}
+
+function updateForfeitResult(match) {
+    if (match.player1_forfeit && (match.player2_forfeit || match.is_bye)) match.result = 'double_loss';
+    else if (match.player1_forfeit) match.result = 'win2';
+    else if (match.player2_forfeit) match.result = 'win1';
+    else match.result = match.is_bye ? 'win1' : '';
+}
+
+function toggleWithdrawal(round, id) {
+    if (!canChangePairings(round)) return;
+    const player = state.participantRecords.find(record => record.player_id === id);
+    if (!player) return;
+    const match = roundMatches(round).find(row => matchContains(row, id));
+    const field = match?.player1_id === id ? 'player1_forfeit' : 'player2_forfeit';
+    const restoring = player.drop_round !== '';
+    if (restoring) {
+        if (!confirm(player.player_name + 'の棄権を取り消しますか？')) return;
+        player.drop_round = '';
+        if (match?.[field]) {
+            match[field] = false;
+            updateForfeitResult(match);
+        }
+    } else {
+        const forfeit = match && (!hasResult(match) || match.is_bye && match.result === 'win1' ||
+            match.player1_forfeit || match.player2_forfeit);
+        const description = forfeit ? 'この対戦を棄権扱いとし、次のラウンド以降は組み合わせから外します。'
+            : match ? '入力済みの結果を保持し、次のラウンド以降は組み合わせから外します。'
+                : 'このラウンド以降は組み合わせから外します。';
+        if (!confirm(player.player_name + 'の棄権を登録します。' + description)) return;
+        player.drop_round = match ? round : round - 1;
+        if (forfeit) {
+            match[field] = true;
+            updateForfeitResult(match);
+        }
+    }
+    render();
+    byId('round-panel').querySelector('.sd-withdrawals').open = true;
+    const button = [...byId('round-panel').querySelectorAll('[data-action="drop-player"]')].find(item => item.dataset.id === id);
+    button?.focus();
+    scheduleSave();
+    notify(player.player_name + (restoring ? 'の棄権を取り消しました。' : 'の棄権を登録しました。'));
+}
+
+function saveResult(round, select) {
+    const match = roundMatches(round).find(row => row.table_no === Number(select.dataset.result));
+    if (!match) return;
+    const result = select.value;
+    if (isCompleted(round) && (!result || !confirm('第' + round + '回戦の結果を修正しますか？ 順位と勝ち点が再計算されます。'))) {
+        select.value = match.result;
         return;
     }
-
-    const generated = generateSwissPairings(round);
-    replaceRoundMatches(round, generated);
-    renderAllRoundPanes();
+    match.result = result;
+    match.player1_forfeit = false;
+    match.player2_forfeit = false;
+    scheduleSave();
+    renderMatchups();
     updateStandingsTable();
-    saveAppState();
+    byId('round-panel').querySelector('[data-result="' + match.table_no + '"]')?.focus();
 }
 
 function completeRound(round) {
-    if (!isRoundUnlocked(round)) {
-        alert(`ラウンド${round}はまだ開放されていません`);
-        return;
+    const matches = roundMatches(round);
+    if (!canChangePairings(round) || !matches.length || matches.some(match => !hasResult(match)) ||
+        unassignedPlayers(round, matches).length) return;
+    state.completedRounds.push(round);
+    if (round < state.roundCount) {
+        state.currentRound = round + 1;
+        viewedRound = state.currentRound;
     }
-    if (!isRoundComplete(round)) {
-        alert(`ラウンド${round}の結果をすべて入力してから完了してください`);
-        return;
-    }
-
-    completedRounds.add(round);
-    saveAppState();
-    saveRoundSnapshot(round);
-
-    if (round < MAX_ROUNDS) {
-        currentRound = Math.max(currentRound, round + 1);
-        renderAllRoundPanes();
-        switchPage('matchups');
-        switchToRound(currentRound);
-        saveAppState();
-        alert(`ラウンド${round}を完了しました。次はラウンド${currentRound}です。`);
-    } else {
-        renderAllRoundPanes();
-        saveAppState();
-        alert('最終ラウンドを完了しました');
-    }
+    scheduleSave(round);
+    render();
+    notify('第' + round + '回戦を完了しました。' + (round === state.roundCount ? 'イベントを終了すると最終順位が表示されます。' : ''));
+    byId('round-panel').querySelector('.sd-primary:not(:disabled)')?.focus();
 }
 
-// ========== Participant Registration ==========
-registerBtn.addEventListener('click', () => {
-    const input = participantInput.value;
-    if (!input.trim()) {
-        alert('参加者を入力してください');
-        return;
-    }
-
-    const newParticipants = input
-        .split('\n')
-        .map(name => name.trim())
-        .filter(name => name.length > 0);
-
-    if (newParticipants.length === 0) {
-        alert('有効な参加者名がありません');
-        return;
-    }
-
-    if (participants.length >= MAX_PARTICIPANTS) {
-        alert(`参加者は最大${MAX_PARTICIPANTS}人まで登録できます`);
-        return;
-    }
-
-    const uniqueCandidates = newParticipants.filter(name => !participants.includes(name));
-    if (uniqueCandidates.length === 0) {
-        alert('入力された参加者はすべて登録済みです');
-        return;
-    }
-
-    const remainingSlots = MAX_PARTICIPANTS - participants.length;
-    const acceptedNames = uniqueCandidates.slice(0, remainingSlots);
-
-    acceptedNames.forEach(name => {
-        participants.push(name);
-        ensureParticipantRecord(name, 1);
-    });
-
-    updateParticipantList();
-    renderRound1Table();
-    updateStandingsTable();
-    participantInput.value = '';
-    saveAppState();
-
-    if (acceptedNames.length < uniqueCandidates.length) {
-        alert(`最大${MAX_PARTICIPANTS}人のため、${acceptedNames.length}人のみ追加しました`);
-    }
-
-    if (participants.length >= 3) {
-        startBtn.disabled = false;
-    }
-});
-
-resetBtn.addEventListener('click', () => {
-    if (confirm('すべての参加者・対戦データを削除してもよろしいですか？')) {
-        resetAppState();
-        saveAppState();
-    }
-});
-
-startBtn.addEventListener('click', () => {
-    alert(`${participants.length}人の参加者でスイスドロー開始！`);
-});
-
-function updateParticipantList() {
-    participantCount.textContent = participants.length;
-
-    if (participants.length === 0) {
-        participantList.innerHTML = '<p class="empty-message">参加者を登録してください</p>';
-        return;
-    }
-
-    participantList.innerHTML = participants
-        .map((name, index) => {
-            const record = participantRecords.find(p => p.player_name === name);
-            const dropRound = normalizeDropRound(record?.drop_round);
-            const isDropped = dropRound !== null;
-            const statusLabel = isDropped ? `<span class="participant-status">棄権: ${formatDropRoundLabel(dropRound)}</span>` : '';
-            const dropButton = record
-                ? `<button class="drop-btn" data-index="${index}" title="${isDropped ? '棄権を取り消す' : '途中棄権'}">${isDropped ? '復帰' : '棄権'}</button>`
-                : '';
-            return `
-            <div class="participant-item ${isDropped ? 'participant-dropped' : ''}">
-                <span class="participant-name">${name}${statusLabel}</span>
-                <div class="participant-actions">
-                    ${dropButton}
-                    <button class="remove-btn" data-index="${index}" title="削除">×</button>
-                </div>
-            </div>
-        `;
-        })
-        .join('');
-
-    document.querySelectorAll('.participant-item .drop-btn').forEach(btn => {
-        btn.addEventListener('click', () => {
-            const index = Number(btn.getAttribute('data-index'));
-            const name = participants[index];
-            const record = participantRecords.find(p => p.player_name === name);
-            if (!record) {
-                return;
-            }
-
-            const currentDropRound = normalizeDropRound(record.drop_round);
-            if (currentDropRound !== null) {
-                record.drop_round = '';
-            } else {
-                const pairedThisRound = hasPlayerMatchInRound(record.player_id, currentRound);
-                const lastActiveRound = pairedThisRound ? currentRound : getLastCompletedRound();
-                if (!confirm(`${name}を途中棄権にします。過去の対戦履歴は保持し、ラウンド${lastActiveRound + 1}以降の組み合わせから除外します。よろしいですか？`)) {
-                    return;
-                }
-                record.drop_round = Math.max(0, lastActiveRound);
-            }
-
-            updateParticipantList();
-            renderRound1Table();
-            updateStandingsTable();
-            renderEditMatchTable(Number(editRoundSelect?.value || currentRound));
-            saveAppState();
-        });
-    });
-
-    document.querySelectorAll('.participant-item .remove-btn').forEach(btn => {
-        btn.addEventListener('click', () => {
-            const index = Number(btn.getAttribute('data-index'));
-            const name = participants[index];
-            const record = participantRecords.find(p => p.player_name === name);
-
-            if (record && hasPlayerMatchRecords(record.player_id)) {
-                alert('この参加者には対戦履歴があります。履歴を保持するため、削除ではなく「棄権」を使用してください。');
-                return;
-            }
-
-            participants.splice(index, 1);
-            participantRecords = participantRecords.filter(p => p.player_name !== name);
-
-            const remainingIds = new Set(participantRecords.map(p => p.player_id));
-            matchRecords = matchRecords.filter(m => remainingIds.has(m.player1_id) && (!m.player2_id || remainingIds.has(m.player2_id)));
-
-            updateParticipantList();
-            updateLateEntryList();
-            renderRound1Table();
-            updateStandingsTable();
-            saveAppState();
-
-            if (participants.length < 3) {
-                startBtn.disabled = true;
-            }
-        });
-    });
+function finishEvent() {
+    if (!canFinish()) return;
+    if (lastCompletedRound() < state.roundCount &&
+        !confirm('予定の' + state.roundCount + '回戦のうち、第' + lastCompletedRound() + '回戦までの結果で終了しますか？')) return;
+    state.phase = 'finished';
+    state.currentRound = lastCompletedRound();
+    scheduleSave();
+    notify('イベントを終了しました。');
+    switchPage('standings');
 }
 
-// ========== Late Entry ==========
-addLateEntryBtn.addEventListener('click', () => {
-    const name = lateEntryNameInput.value.trim();
-    const round = parseInt(lateEntryRoundInput.value, 10);
-    const initialPoints = Number(lateEntryPointsInput.value || 0);
-
-    if (!name) {
-        alert('参加者名を入力してください');
-        return;
-    }
-
-    if (!round || round < 1) {
-        alert('有効なラウンド番号を入力してください');
-        return;
-    }
-    if (!Number.isFinite(initialPoints) || initialPoints < 0) {
-        alert('初期付与点は0以上の数値で入力してください');
-        return;
-    }
-
-    if (participants.includes(name) || lateEntries.some(e => e.name === name)) {
-        alert('この参加者は既に登録されています');
-        return;
-    }
-
-    if (participants.length >= MAX_PARTICIPANTS) {
-        alert(`参加者は最大${MAX_PARTICIPANTS}人まで登録できます`);
-        return;
-    }
-
-    participants.push(name);
-    lateEntries.push({ name, round, initial_match_points: initialPoints });
-    ensureParticipantRecord(name, round, initialPoints);
-
-    updateParticipantList();
-    updateLateEntryList();
-    renderRound1Table();
-    updateStandingsTable();
-
-    lateEntryNameInput.value = '';
-    lateEntryRoundInput.value = '1';
-    lateEntryPointsInput.value = '0';
-    lateEntryNameInput.focus();
-    saveAppState();
-
-    if (participants.length >= 3) {
-        startBtn.disabled = false;
-    }
-});
-
-function updateLateEntryList() {
-    if (lateEntries.length === 0) {
-        lateEntryList.innerHTML = '<p class="empty-message">途中参加者がいません</p>';
-        return;
-    }
-
-    lateEntryList.innerHTML = lateEntries
-        .map((entry, index) => `
-            <div class="late-entry-item">
-                <div class="late-entry-item-info">
-                    <span class="late-entry-name">${entry.name}</span>
-                    <span class="late-entry-round">ラウンド${entry.round}から参加 / 初期${Number(entry.initial_match_points || 0)}pt</span>
-                </div>
-                <button class="remove-btn" data-index="${index}" title="削除">×</button>
-            </div>
-        `)
-        .join('');
-
-    document.querySelectorAll('.late-entry-item .remove-btn').forEach(btn => {
-        btn.addEventListener('click', () => {
-            const index = Number(btn.getAttribute('data-index'));
-            const removed = lateEntries[index];
-            lateEntries.splice(index, 1);
-
-            if (removed) {
-                const i = participants.indexOf(removed.name);
-                const record = participantRecords.find(p => p.player_name === removed.name);
-                if (record && hasPlayerMatchRecords(record.player_id)) {
-                    lateEntries.splice(index, 0, removed);
-                    alert('この途中参加者には対戦履歴があります。履歴を保持するため、削除ではなく参加者一覧の「棄権」を使用してください。');
-                    return;
-                }
-                if (i >= 0) {
-                    participants.splice(i, 1);
-                }
-                participantRecords = participantRecords.filter(p => p.player_name !== removed.name);
-                const remainingIds = new Set(participantRecords.map(p => p.player_id));
-                matchRecords = matchRecords.filter(m => remainingIds.has(m.player1_id) && (!m.player2_id || remainingIds.has(m.player2_id)));
-            }
-
-            updateParticipantList();
-            updateLateEntryList();
-            renderRound1Table();
-            updateStandingsTable();
-            saveAppState();
-        });
-    });
+function updateStandingsTable() {
+    const standings = calculateStandings(state.participantRecords, state.matchRecords);
+    byId('standings-title').textContent = state.phase === 'finished' ? '最終順位' : '順位表';
+    byId('standings-description').textContent = state.phase === 'finished' ? '全' + state.completedRounds.length + '回戦の集計'
+        : '入力済みの対戦結果を集計しています。';
+    byId('standings-body').innerHTML = standings.length ? standings.map((row, index) => {
+        return `<tr><th scope="row">${index + 1}</th>
+            <td><strong>${escapeHtml(row.player_name)}</strong>${row.drop_round === null ? '' : '<small>' + dropLabel(row.drop_round) + '</small>'}</td>
+            <td><strong>${row.match_points}</strong>${row.initial_match_points ? '<small>初期 +' + row.initial_match_points + '点</small>' : ''}</td>
+            <td>${row.wins}－${row.draws}－${row.losses}</td><td>${row.omw_percent}%</td></tr>`;
+    }).join('') : '<tr><td colspan="5" class="sd-empty">順位データがありません。</td></tr>';
+    byId('final-actions').hidden = state.phase !== 'finished';
 }
 
-// ========== Match Edit ==========
-function playerOptionsForRound(round, selectedId = '') {
-    const options = getActivePlayersForRound(round).map(player => {
-        const selected = selectedId === player.player_id ? 'selected' : '';
-        return `<option value="${player.player_id}" ${selected}>${player.player_name}</option>`;
-    });
-
-    return ['<option value="">選択...</option>', ...options].join('');
-}
-
-function getEditDraftRows(round) {
-    const rows = Array.from(editMatchTable.querySelectorAll('tbody tr'));
-    return rows.map((row, index) => ({
-        table_no: index + 1,
-        player1_id: row.querySelector('.edit-p1')?.value || '',
-        player2_id: row.querySelector('.edit-p2')?.value || '',
-        bye_result: row.querySelector('.edit-bye-result')?.value || 'win1'
+async function resetEvent(keepPlayers = false) {
+    const target = eventName() ? '「' + eventName() + '」の' : 'このイベントの';
+    const question = keepPlayers ? '対戦・結果・ラウンド履歴を削除し、参加者を引き継ぎます。'
+        : '参加者・対戦・結果・保存履歴をすべて削除します。';
+    if (!confirm(target + question + '\n元に戻せません。リセットしますか？')) return;
+    await flushWrites();
+    const next = emptyEvent();
+    if (keepPlayers) next.participantRecords = state.participantRecords.map(player => ({
+        ...player, start_round: 1, drop_round: '', initial_match_points: 0
     }));
+    const saved = await storage.save(activeEvent?.id, next, { reset: true });
+    updateEventSummary(saved);
+    applyEvent(saved || { state: next });
+    setSaveStatus(keepPlayers ? '保存済み' : 'リセット済み');
+    switchPage('registration', false);
+    notify(keepPlayers ? '参加者を引き継ぎ、対戦履歴をリセットしました。' : 'イベントをリセットしました。');
 }
 
-function refreshEditDraftSummary(round) {
-    const summary = editMatchTable.querySelector('.edit-draft-summary');
-    if (!summary) {
-        return;
-    }
-
-    const draftRows = getEditDraftRows(round);
-    const usedPlayers = new Set();
-    draftRows.forEach(row => {
-        if (row.player1_id) {
-            usedPlayers.add(row.player1_id);
-        }
-        if (row.player2_id) {
-            usedPlayers.add(row.player2_id);
-        }
-    });
-
-    const unusedPlayers = getActivePlayersForRound(round)
-        .filter(player => !usedPlayers.has(player.player_id))
-        .map(player => player.player_name);
-
-    if (unusedPlayers.length === 0) {
-        summary.innerHTML = '<span class="summary-ok">全参加者が割り当て済みです</span>';
-        return;
-    }
-
-    summary.innerHTML = `未割り当て: ${unusedPlayers.join(' / ')}`;
-}
-
-function bindEditTableEvents(round) {
-    editMatchTable.querySelectorAll('.edit-p1, .edit-p2').forEach(select => {
-        select.addEventListener('change', () => {
-            const row = select.closest('tr');
-            const byeResultSelect = row?.querySelector('.edit-bye-result');
-            if (byeResultSelect) {
-                const isBye = !(row?.querySelector('.edit-p2')?.value);
-                byeResultSelect.disabled = !isBye;
-            }
-            refreshEditDraftSummary(round);
-        });
-    });
-
-    editMatchTable.querySelectorAll('.remove-match-row-btn').forEach(btn => {
-        btn.addEventListener('click', () => {
-            const row = btn.closest('tr');
-            row?.remove();
-            renumberEditRows();
-            refreshEditDraftSummary(round);
-        });
-    });
-}
-
-function renumberEditRows() {
-    Array.from(editMatchTable.querySelectorAll('tbody tr')).forEach((row, index) => {
-        row.setAttribute('data-table-no', String(index + 1));
-        const label = row.querySelector('.table-no-label');
-        if (label) {
-            label.textContent = String(index + 1);
-        }
-    });
-}
-
-function createEditRowHtml(round, match = {}) {
-    const activePlayers = getActivePlayersForRound(round);
-    const byeResult = match.result && ['win1', 'draw', 'double_loss'].includes(match.result)
-        ? match.result
-        : 'win1';
-
-    return `
-        <tr data-table-no="${match.table_no || ''}">
-            <td class="table-no-label">${match.table_no || ''}</td>
-            <td>
-                <select class="player-select edit-p1">
-                    ${playerOptionsForRound(round, match.player1_id || '')}
-                </select>
-            </td>
-            <td>
-                <select class="player-select edit-p2">
-                    <option value="">BYE</option>
-                    ${activePlayers.map(player => {
-                        const selected = match.player2_id === player.player_id ? 'selected' : '';
-                        return `<option value="${player.player_id}" ${selected}>${player.player_name}</option>`;
-                    }).join('')}
-                </select>
-            </td>
-            <td>
-                <select class="player-select edit-bye-result" ${(match.player2_id ? 'disabled' : '')}>
-                    <option value="win1" ${byeResult === 'win1' ? 'selected' : ''}>不戦勝</option>
-                    <option value="draw" ${byeResult === 'draw' ? 'selected' : ''}>不戦分</option>
-                    <option value="double_loss" ${byeResult === 'double_loss' ? 'selected' : ''}>不戦敗</option>
-                </select>
-            </td>
-            <td>${match.pairing_warning === 'rematch' ? '再戦警告' : (match.pairing_warning === 'repeat_bye' ? 'BYE重複警告' : '-')}</td>
-            <td><button type="button" class="btn btn-secondary remove-match-row-btn">行削除</button></td>
-        </tr>
-    `;
-}
-
-function appendEditRow(round, match = {}) {
-    const tbody = editMatchTable.querySelector('tbody');
-    if (!tbody) {
-        return;
-    }
-    tbody.insertAdjacentHTML('beforeend', createEditRowHtml(round, match));
-    renumberEditRows();
-    bindEditTableEvents(round);
-    refreshEditDraftSummary(round);
-}
-
-function renderEditMatchTable(round) {
-    if (!editMatchTable) {
-        return;
-    }
-
-    if (!isRoundUnlocked(round)) {
-        editMatchTable.innerHTML = '<p class="empty-message">このラウンドはまだ開放されていません</p>';
-        return;
-    }
-
-    const matches = getRoundMatches(round);
-    const rows = matches.map(match => createEditRowHtml(round, match)).join('');
-
-    editMatchTable.innerHTML = `
-        <div class="edit-draft-header">
-            <button type="button" class="btn btn-primary" id="add-edit-row-btn">行を追加</button>
-            <p class="edit-draft-summary"></p>
-        </div>
-        <table class="match-table">
-            <thead>
-                <tr>
-                    <th>試合</th>
-                    <th>プレイヤー1</th>
-                    <th>プレイヤー2 / BYE</th>
-                    <th>BYE結果</th>
-                    <th>警告</th>
-                    <th>操作</th>
-                </tr>
-            </thead>
-            <tbody>${rows}</tbody>
-        </table>
-    `;
-
-    const addRowBtn = document.getElementById('add-edit-row-btn');
-    if (addRowBtn) {
-        addRowBtn.addEventListener('click', () => appendEditRow(round));
-    }
-
-    bindEditTableEvents(round);
-    renumberEditRows();
-    refreshEditDraftSummary(round);
-}
-
-function saveEditRound(round) {
-    const rows = Array.from(editMatchTable.querySelectorAll('tbody tr'));
-    const activePlayers = getActivePlayersForRound(round);
-
-    if (rows.length === 0) {
-        alert('保存する組み合わせ行がありません');
-        return;
-    }
-
-    const usedPlayers = new Set();
-    const baseRoundMatches = getRoundMatches(round);
-    const updated = [];
-
-    for (let index = 0; index < rows.length; index += 1) {
-        const row = rows[index];
-        const tableNo = index + 1;
-        const p1 = row.querySelector('.edit-p1')?.value || '';
-        const p2 = row.querySelector('.edit-p2')?.value || '';
-        const byeResult = row.querySelector('.edit-bye-result')?.value || 'win1';
-
-        if (!p1) {
-            alert('プレイヤー1は必須です');
-            return;
-        }
-        if (p2 && p1 === p2) {
-            alert(`試合${tableNo}: 同一プレイヤー同士は設定できません`);
-            return;
-        }
-        if (usedPlayers.has(p1)) {
-            alert(`試合${tableNo}: プレイヤー1が重複しています`);
-            return;
-        }
-        usedPlayers.add(p1);
-
-        if (p2) {
-            if (usedPlayers.has(p2)) {
-                alert(`試合${tableNo}: プレイヤー2が重複しています`);
-                return;
-            }
-            usedPlayers.add(p2);
-        }
-
-        const old = baseRoundMatches.find(m => Number(m.table_no) === tableNo);
-        const samePair = old && old.player1_id === p1 && old.player2_id === p2;
-        const isBye = !p2;
-        const result = isBye
-            ? byeResult
-            : (samePair ? old.result : '');
-
-        updated.push({
-            round,
-            table_no: tableNo,
-            player1_id: p1,
-            player2_id: p2,
-            result,
-            player1_forfeit: false,
-            player2_forfeit: false,
-            is_bye: isBye
-        });
-    }
-
-    if (usedPlayers.size !== activePlayers.length) {
-        const unassigned = activePlayers
-            .filter(player => !usedPlayers.has(player.player_id))
-            .map(player => player.player_name);
-        alert(`未割り当ての参加者がいます: ${unassigned.join(' / ')}`);
-        return;
-    }
-
-    const annotated = annotateRoundWarnings(round, updated, matchRecords.filter(m => Number(m.round) !== round));
-    replaceRoundMatches(round, annotated);
-    renderAllRoundPanes();
-    updateStandingsTable();
-    renderEditMatchTable(round);
-    saveAppState();
-    alert(`ラウンド${round}の組み合わせを保存しました`);
-}
-
-// ========== Matchups (Round 1) ==========
-generateMatchupsBtn.addEventListener('click', () => {
-    if (!isRoundUnlocked(currentRound)) {
-        alert(`現在のラウンド${currentRound}はまだ開放されていません`);
-        return;
-    }
-    generateRoundMatchups(currentRound);
-});
-
-quickEditMatchupsBtn.addEventListener('click', () => {
-    switchPage('edit-matchups');
-    editRoundSelect.value = String(currentRound);
-    renderEditMatchTable(currentRound);
-});
-
-editRoundSelect.addEventListener('change', () => {
-    renderEditMatchTable(Number(editRoundSelect.value));
-});
-
-saveEditsBtn.addEventListener('click', () => {
-    saveEditRound(Number(editRoundSelect.value));
-});
-
-cancelEditsBtn.addEventListener('click', () => {
-    switchPage('matchups');
-    switchToRound(Number(editRoundSelect.value));
-});
-
-// ========== Keyboard Shortcuts ==========
-participantInput.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter' && e.ctrlKey) {
-        registerBtn.click();
-    }
-});
-
-lateEntryNameInput.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') {
-        addLateEntryBtn.click();
-    }
-});
-
-// ========== Initialization ==========
-document.addEventListener('DOMContentLoaded', async () => {
-    const matchupsPage = document.getElementById('matchups');
-    if (matchupsPage) {
-        const firstRoundTab = matchupsPage.querySelector('.tab-button[data-round="1"]');
-        if (firstRoundTab) {
-            firstRoundTab.classList.add('active');
-        }
-    }
-
+function printPairings(round) {
+    const matches = roundMatches(round);
+    if (!matches.length) return;
+    const sheet = document.createElement('section');
+    sheet.className = 'swiss-draw-print-sheet';
+    sheet.innerHTML = `<header><h1>対戦組み合わせ表</h1><p>${eventName() ? escapeHtml(eventName()) + '　／　' : ''}第${round}回戦</p></header>
+        <table><thead><tr><th>卓</th><th>プレイヤー1</th><th>プレイヤー2</th></tr></thead><tbody>
+        ${matches.map(match => `<tr><th scope="row">${match.table_no}</th><td><span>${escapeHtml(playerName(match.player1_id))}</span></td>
+            <td><span>${match.is_bye ? '不戦（BYE）' : escapeHtml(playerName(match.player2_id))}</span></td></tr>`).join('')}
+        </tbody></table>`;
+    document.body.append(sheet);
+    document.body.classList.add('swiss-draw-printing');
     try {
-        applyAppState(buildEmptyState());
-        refreshUiFromState();
-        await loadEventSummaries();
-        if (eventSummaries.length > 0) {
-            await selectEvent(eventSummaries[0].id);
-        } else {
-            setActiveEventMeta('', '');
-            setSaveStatus('未選択');
-        }
-        switchPage('events');
-    } catch (err) {
-        console.warn('イベント一覧の読み込みに失敗しました', err);
-        alert(`イベント一覧の読み込みに失敗しました: ${err.message}`);
-        applyAppState(buildEmptyState());
-        refreshUiFromState();
-        setActiveEventMeta('', '');
-        setSaveStatus('エラー', 'error');
+        window.print();
+    } finally {
+        document.body.classList.remove('swiss-draw-printing');
+        sheet.remove();
+    }
+}
+
+app.addEventListener('click', event => {
+    const button = event.target.closest('button');
+    if (!button || busy) return;
+    const nextPage = button.dataset.nav || button.dataset.navAction;
+    if (nextPage) {
+        if (nextPage === page || (draft && !confirm('編集中の変更を破棄しますか？'))) return;
+        notify();
+        switchPage(nextPage);
+        return;
+    }
+    const id = button.dataset.id;
+    const round = viewedRound;
+    const action = button.dataset.action;
+    notify();
+    switch (action) {
+        case 'open-event': runExclusive(() => openEvent(id)); break;
+        case 'reset-pairings': runExclusive(() => resetEvent(true)); break;
+        case 'reset-event': runExclusive(() => resetEvent()); break;
+        case 'delete-event':
+            if (confirm('「' + activeEvent.name + '」を削除します。元に戻せません。削除しますか？')) {
+                runExclusive(async () => {
+                    await flushWrites();
+                    await storage.remove(activeEvent.id);
+                    events = events.filter(event => event.id !== activeEvent.id);
+                    applyEvent(null);
+                    setSaveStatus('イベント未選択');
+                    notify('イベントを削除しました。');
+                });
+            }
+            break;
+        case 'retry-save':
+            if (writeError?.status === 409) {
+                if (confirm('未保存の変更を破棄して最新データを読み込みますか？')) {
+                    runExclusive(async () => {
+                        const loaded = await storage.get(activeEvent?.id);
+                        pendingWrite = null;
+                        writeError = null;
+                        updateEventSummary(loaded);
+                        applyEvent(loaded);
+                        setSaveStatus(loaded ? '保存済み' : '');
+                        switchPage(state.phase === 'finished' ? 'standings' : state.phase === 'active' ? 'matchups' : 'registration', false);
+                    });
+                }
+            } else flushWrites().catch(error => notify(error.message, 'error'));
+            break;
+        case 'go-to-current': switchPage(state.phase === 'finished' ? 'standings' : 'matchups'); break;
+        case 'start': startEvent(); break;
+        case 'remove-player': removePlayer(id); break;
+        case 'view-round':
+            if (draft && !confirm('編集中の変更を破棄しますか？')) break;
+            viewedRound = Number(button.dataset.round);
+            draft = null;
+            renderMatchups();
+            byId('round-tabs').querySelector('[aria-current]').focus();
+            break;
+        case 'generate':
+            if (canChangePairings(round) && !roundMatches(round).length && activePlayers(round).length) {
+                savePairings(round, suggestedPairs(round));
+                byId('round-panel').querySelector('[data-result]:not(:disabled)')?.focus();
+            }
+            break;
+        case 'edit-pairs': if (canChangePairings(round)) beginDraft(round); break;
+        case 'suggest-pairs': beginDraft(round, true); break;
+        case 'save-pairs': savePairings(round, draft.pairs, roundMatches(round)); break;
+        case 'cancel-pairs':
+            draft = null;
+            renderMatchups();
+            byId('round-panel').querySelector('[data-action="edit-pairs"]')?.focus();
+            break;
+        case 'drop-player': toggleWithdrawal(round, id); break;
+        case 'print': printPairings(round); break;
+        case 'complete': completeRound(round); break;
+        case 'finish': finishEvent(); break;
+        case 'import': byId('import-file').click(); break;
+        case 'export': storage.export(eventSnapshot()); notify('参加者・対戦・順位のCSVのダウンロードを開始しました。'); break;
     }
 });
 
-window.addEventListener('beforeunload', () => {
-    if (activeEventId) {
-        saveCurrentEventNow();
+app.addEventListener('submit', event => {
+    event.preventDefault();
+    if (busy) return;
+    const form = event.target;
+    if (form.id === 'create-event') {
+        const input = byId('event-name-input');
+        if (!input.value.trim()) return;
+        runExclusive(async () => {
+            await flushWrites();
+            const created = await storage.create(input.value.trim(), emptyEvent());
+            input.value = '';
+            updateEventSummary(created);
+            applyEvent(created);
+            setSaveStatus('保存済み');
+            switchPage('registration', false);
+        });
+    } else if (form.id === 'registration-form' && state.phase === 'setup') {
+        const input = byId('participant-input');
+        const names = input.value.split(/\r?\n/).map(name => name.trim()).filter(Boolean);
+        if (addPlayers(names)) input.value = '';
+        input.focus();
+    } else if (form.id === 'late-entry-form' && state.phase !== 'finished') {
+        const name = byId('late-entry-name');
+        const round = Number(byId('late-entry-round').value);
+        const points = Number(byId('late-entry-points').value);
+        if (addPlayers([name.value.trim()], round, points)) {
+            name.value = '';
+            byId('late-entry-points').value = '0';
+            name.focus();
+            if (state.phase === 'active' && round === state.currentRound && roundMatches(round).length) {
+                notify('途中参加者を登録しました。対戦組み合わせの編集で追加してください。');
+            }
+        }
     }
 });
+
+byId('participant-input').addEventListener('keydown', event => {
+    if (event.ctrlKey && event.key === 'Enter' && !event.isComposing && !byId('register-btn').disabled) {
+        event.preventDefault();
+        byId('registration-form').requestSubmit();
+    }
+});
+
+app.addEventListener('change', event => {
+    if (busy) return;
+    const input = event.target;
+    if (input.dataset.result) saveResult(viewedRound, input);
+    if (input.dataset.seat) swapSeats(input);
+    if (input.id === 'round-count') {
+        state.roundCount = Number(input.value) || null;
+        renderRegistration();
+        scheduleSave();
+    }
+    if (input.id === 'event-title') {
+        state.eventName = input.value.trim();
+        byId('event-caption').textContent = eventName() || 'イベント運営';
+        scheduleSave();
+    }
+    if (input.id === 'import-file' && input.files[0]) {
+        const file = input.files[0];
+        runExclusive(async () => {
+            try {
+                const next = normalizeEvent(await storage.import(file, eventSnapshot()));
+                if (state.matchRecords.length && !confirm('現在のイベントのデータを、取り込んだデータに置き換えますか？')) return;
+                applyEvent({ state: next });
+                scheduleSave();
+                switchPage(state.phase === 'finished' ? 'standings' : state.phase === 'active' ? 'matchups' : 'registration', false);
+                notify('データを取り込みました。');
+            } finally {
+                input.value = '';
+            }
+        });
+    }
+});
+
+function saveBeforeLeaving() {
+    if (pendingWrite && !writeError) flushWrites().catch(() => {});
+}
 
 document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'hidden') {
-        saveCurrentEventNow();
+    if (document.visibilityState === 'hidden') saveBeforeLeaving();
+});
+window.addEventListener('pagehide', saveBeforeLeaving);
+
+runExclusive(async () => {
+    if (storage.multiple) {
+        events = await storage.list();
+        setSaveStatus('イベント未選択');
+    } else {
+        const loaded = await storage.get();
+        applyEvent(loaded);
+        if (loaded) setSaveStatus('保存済み');
+        if (state.phase === 'active') page = 'matchups';
+        if (state.phase === 'finished') page = 'standings';
     }
 });
