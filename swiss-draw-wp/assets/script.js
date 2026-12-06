@@ -441,6 +441,7 @@ function renderMatchups() {
                 ${editable && active.length ? '<button type="button" class="sd-button" data-action="edit-pairs">組み合わせを編集</button>' : ''}
                 ${matches.length ? '<button type="button" class="sd-button" data-action="print">対戦表を印刷</button>' : ''}
                 ${matches.some(match => !match.is_bye) ? '<button type="button" class="sd-button" data-action="print-slips">マッチスリップを印刷</button>' : ''}
+                ${editable && matches.length && active.length ? '<button type="button" class="sd-button sd-danger" data-action="redo-pairs">ペアリングをやり直す</button>' : ''}
             </div>
         </div>
         ${matches.length ? matchTable(round, matches) :
@@ -485,14 +486,14 @@ function matchTable(round, matches) {
     }).join('')}</tbody></table></div>`;
 }
 
-function planMatches(round, pairs, existing = []) {
+function planMatches(round, pairs, existing = [], { preserveResults = true } = {}) {
     const history = pairingHistory(round, state.matchRecords);
     const previous = new Map(existing.map(match => [pairKey(match.player1_id, match.player2_id), match]));
     const forfeits = new Set(existing.flatMap(match => [
         match.player1_forfeit ? match.player1_id : '', match.player2_forfeit ? match.player2_id : ''
     ]).filter(Boolean));
     return pairs.map(([first, second], index) => {
-        const old = previous.get(pairKey(first, second));
+        const old = preserveResults ? previous.get(pairKey(first, second)) : null;
         let result = old?.result ?? (second ? '' : 'win1');
         if (old && old.player1_id !== first) {
             if (result === 'win1') result = 'win2';
@@ -504,6 +505,53 @@ function planMatches(round, pairs, existing = []) {
         if (match.player1_forfeit || match.player2_forfeit) updateForfeitResult(match);
         return match;
     });
+}
+
+function pairingSignature(pairs) {
+    return pairs.map(([first, second]) => pairKey(first, second)).sort().join('|');
+}
+
+function redoPairings(round) {
+    const existing = roundMatches(round);
+    if (!canChangePairings(round) || !existing.length || !activePlayers(round).length) return;
+
+    const currentSignature = pairingSignature(existing.map(match => [match.player1_id, match.player2_id]));
+    let nextPairs = suggestedPairs(round);
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+        if (pairingSignature(nextPairs) !== currentSignature) break;
+        nextPairs = suggestedPairs(round);
+    }
+
+    const matches = planMatches(round, nextPairs, existing, { preserveResults: false });
+    const repeats = matches.filter(match => match.pairing_warning === 'rematch').length;
+    const enteredResults = existing.filter(match => !match.is_bye && !match.player1_forfeit && !match.player2_forfeit && hasResult(match)).length;
+    const timerPhase = getTimerPhase(state.timer);
+    const timerStarted = timerPhase !== 'idle';
+    const matchStarted = enteredResults > 0 || timerStarted;
+
+    if (matchStarted) {
+        const warnings = ['【警告】第' + round + '回戦はすでに対戦が開始されている可能性があります。'];
+        if (enteredResults) warnings.push('・入力済みの対戦結果（' + enteredResults + '卓分）がすべてクリアされます。');
+        if (timerStarted) {
+            const clock = formatTimerClock(getTimerRemainingSeconds(state.timer));
+            warnings.push('・ラウンドタイマーが進行中です（' + timerStatusLabel(timerPhase) + '：' + clock + '）。');
+        }
+        if (repeats) warnings.push('・再戦なしでは全員を割り当てられないため、' + repeats + '卓が再戦になります。');
+        warnings.push('対戦開始後にペアリングをやり直すと、現在の卓割りや進行状況が失われます。本当にやり直しますか？');
+        if (!confirm(warnings.join('\n'))) return;
+        if (!confirm('最終確認：第' + round + '回戦の現在の組み合わせと入力済み結果を破棄して、新しくペアリングをやり直します。元に戻せません。実行しますか？')) return;
+    } else {
+        const messages = ['第' + round + '回戦のペアリングをやり直しますか？', '現在の組み合わせは破棄され、新しい組み合わせが作成されます。'];
+        if (repeats) messages.push('再戦なしでは全員を割り当てられないため、' + repeats + '卓が再戦になります。');
+        if (!confirm(messages.join('\n'))) return;
+    }
+
+    state.matchRecords = [...state.matchRecords.filter(match => match.round !== round), ...matches];
+    draft = null;
+    render();
+    scheduleSave();
+    notify('第' + round + '回戦のペアリングをやり直しました。' + (timerStarted ? '必要に応じてラウンドタイマーをリセットしてください。' : ''));
+    byId('round-panel').querySelector('[data-result]:not(:disabled)')?.focus();
 }
 
 function savePairings(round, pairs, existing = []) {
@@ -1058,6 +1106,7 @@ app.addEventListener('click', event => {
             }
             break;
         case 'edit-pairs': if (canChangePairings(round)) beginDraft(round); break;
+        case 'redo-pairs': redoPairings(round); break;
         case 'suggest-pairs': beginDraft(round, true); break;
         case 'save-pairs': savePairings(round, draft.pairs, roundMatches(round)); break;
         case 'cancel-pairs':
